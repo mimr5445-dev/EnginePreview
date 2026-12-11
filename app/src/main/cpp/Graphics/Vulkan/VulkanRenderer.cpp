@@ -3467,10 +3467,14 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
             ? defaultCameraControlText : overlayControls.cameraPanelText;
         const std::string_view actionPanelText = overlayControls.actionPanelText.empty()
             ? defaultActionPanelText : overlayControls.actionPanelText;
-        drawControlPanel(cameraControlText, overlayLayout.cameraPanelY,
-                         overlayLayout.cameraPanelHeight);
-        drawControlPanel(actionPanelText, overlayLayout.materialPanelY,
-                         overlayLayout.materialPanelHeight);
+        if (overlayControls.showCameraPanel) {
+            drawControlPanel(cameraControlText, overlayLayout.cameraPanelY,
+                             overlayLayout.cameraPanelHeight);
+        }
+        if (overlayControls.showActionPanel) {
+            drawControlPanel(actionPanelText, overlayLayout.materialPanelY,
+                             overlayLayout.materialPanelHeight);
+        }
 
         const auto drawVehicleHint = [&](std::string_view text,
                                          std::uint32_t originX,

@@ -15,7 +15,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v5
 
-      - name: Test Engine Core, Scene, Planet/Terrain, PBR Lighting, Camera Navigation, Vehicles, and VFX (host C++20)
+      - name: Test Engine Core, Scene, Tactics Gameplay, Planet/Terrain, PBR Lighting, Camera Navigation, Vehicles, and VFX (host C++20)
         run: |
           g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -pthread \
             -Iapp/src/main/cpp \
@@ -26,6 +26,7 @@ jobs:
             app/src/main/cpp/Engine/Core/Time/Time.cpp \
             app/src/main/cpp/Engine/Core/Input/Input.cpp \
             app/src/main/cpp/Engine/Core/Engine.cpp \
+            app/src/main/cpp/Engine/Game/TacticsGame.cpp \
             app/src/main/cpp/Engine/Scene/Camera.cpp \
             app/src/main/cpp/Engine/Scene/CameraTouchController.cpp \
             app/src/main/cpp/Engine/Scene/Scene.cpp \
@@ -45,6 +46,7 @@ jobs:
             app/src/main/cpp/Engine/Geometry/Texture2D.cpp \
             app/src/main/cpp/Engine/Lighting/Pbr.cpp \
             app/src/main/cpp/Engine/Lighting/SceneLighting.cpp \
+            app/src/main/cpp/Platform/Android/WarGame.cpp \
             -o /tmp/engine-core-tests
           /tmp/engine-core-tests
 
@@ -98,7 +100,7 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: engine-preview-debug-apk-${{ github.run_number }}
+          name: frontline-command-debug-apk-${{ github.run_number }}
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14

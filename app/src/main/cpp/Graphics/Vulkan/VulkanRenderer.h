@@ -41,6 +41,8 @@ public:
         std::string_view actionPanelText{};
         std::string_view vehicleSteeringText{};
         std::string_view vehiclePedalText{};
+        bool showCameraPanel = true;
+        bool showActionPanel = true;
     };
 
     explicit VulkanRenderer(Core::RenderSettings settings = {});

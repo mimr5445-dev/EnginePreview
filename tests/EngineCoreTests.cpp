@@ -13,6 +13,8 @@
 #include "Engine/Lighting/Pbr.h"
 #include "Engine/Lighting/SceneLighting.h"
 #include "Engine/Geometry/PrimitiveGenerator.h"
+#include "Engine/Game/TacticsGame.h"
+#include "Platform/Android/WarGame.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/CameraTouchController.h"
 #include "Engine/Scene/SceneManager.h"
@@ -1228,6 +1230,191 @@ void TestParticleSystemAndVfx() {
                 elapsedMs / 120.0);
 }
 
+void TestTacticsGame() {
+    using namespace EnginePreview::EngineCore::Game;
+
+    TacticsGame game;
+    assert(game.Screen() == GameScreen::MainMenu);
+    assert(game.IsScenarioUnlocked(0));
+    assert(!game.IsScenarioUnlocked(1));
+    assert(!game.StartScenario(1));
+    assert(game.StartScenario(ScenarioId::Valley));
+    assert(game.Screen() == GameScreen::Playing);
+    assert(game.AliveCount(Faction::Blue) > 0);
+    assert(game.AliveCount(Faction::Red) > 0);
+
+    const Unit* firstBlue = nullptr;
+    const Unit* firstRed = nullptr;
+    for (const Unit& unit : game.Units()) {
+        if (firstBlue == nullptr && unit.faction == Faction::Blue) {
+            firstBlue = &unit;
+        }
+        if (firstRed == nullptr && unit.faction == Faction::Red) {
+            firstRed = &unit;
+        }
+    }
+    assert(firstBlue != nullptr && firstRed != nullptr);
+    assert(game.SelectAt(firstBlue->position));
+    assert(game.SelectedUnit() != nullptr);
+    const EnginePreview::EngineCore::Math::Vector3 destination = TacticsGame::CellCenter(16, 15);
+    assert(game.CommandAt(destination));
+    assert(game.SelectedUnit()->explicitAttack == false);
+    assert(!game.SelectedUnit()->path.empty());
+    const std::uint32_t movingId = game.SelectedUnit()->id;
+    const EnginePreview::EngineCore::Math::Vector3 beforeMove = game.SelectedUnit()->position;
+    game.Update(0.25);
+    const Unit* const afterMove = game.FindUnit(movingId);
+    assert(afterMove != nullptr);
+    const float movedX = afterMove->position.x - beforeMove.x;
+    const float movedZ = afterMove->position.z - beforeMove.z;
+    assert(movedX * movedX + movedZ * movedZ > 0.01f);
+
+    assert(game.SelectAt(firstBlue->position, 1.0f));
+    assert(game.CommandAt(firstRed->position));
+    assert(game.SelectedUnit() != nullptr);
+    assert(game.SelectedUnit()->explicitAttack);
+    assert(game.SelectedUnit()->targetUnit == firstRed->id);
+
+    game.TogglePause();
+    assert(game.Screen() == GameScreen::Paused);
+    const float pausedRemaining = game.TimeRemainingSeconds();
+    game.Update(1.0);
+    assert(NearlyEqual(game.TimeRemainingSeconds(), pausedRemaining));
+    game.TogglePause();
+    assert(game.Screen() == GameScreen::Playing);
+    game.ToggleSpeed();
+    assert(NearlyEqual(game.SpeedMultiplier(), 2.0f));
+    game.ToggleSpeed();
+    assert(NearlyEqual(game.SpeedMultiplier(), 1.0f));
+
+    TacticsGame strikeGame;
+    assert(strikeGame.StartScenario(ScenarioId::Valley));
+    assert(strikeGame.ArmStrike());
+    const float pointsBeforeStrike = strikeGame.CommandPoints();
+    assert(strikeGame.CommandAt({0.0f, 0.0f, 0.0f}));
+    assert(NearlyEqual(strikeGame.CommandPoints(), pointsBeforeStrike - kStrikeCost));
+    bool strikeEvent = false;
+    for (int step = 0; step < 180; ++step) {
+        strikeGame.Update(kSimulationStepSeconds);
+        strikeEvent = strikeEvent ||
+            std::any_of(strikeGame.Events().begin(), strikeGame.Events().end(),
+                        [](const GameEvent& event) {
+                            return event.type == GameEvent::Type::Explosion;
+                        });
+    }
+    assert(strikeEvent);
+    assert(!strikeGame.IsStrikeArmed());
+
+    TacticsGame first;
+    TacticsGame second;
+    assert(first.StartScenario(ScenarioId::Valley));
+    assert(second.StartScenario(ScenarioId::Valley));
+    first.SetSpeed(2.0f);
+    second.SetSpeed(2.0f);
+    for (int step = 0; step < 300; ++step) {
+        first.Update(kSimulationStepSeconds);
+        second.Update(kSimulationStepSeconds);
+    }
+    assert(first.AliveCount(Faction::Blue) == second.AliveCount(Faction::Blue));
+    assert(first.AliveCount(Faction::Red) == second.AliveCount(Faction::Red));
+    assert(NearlyEqual(first.TimeRemainingSeconds(), second.TimeRemainingSeconds()));
+
+    // A complete mission must be winnable through the public order interface.
+    TacticsGame mission;
+    mission.SetUnlockedScenarioCount(kScenarioCount);
+    assert(mission.StartScenario(ScenarioId::Valley));
+    mission.SetSpeed(2.0f);
+    float nextOrder = 0.0f;
+    int guard = 0;
+    while (mission.Screen() == GameScreen::Playing && guard++ < 40000) {
+        if (mission.ElapsedSeconds() >= nextOrder) {
+            nextOrder = mission.ElapsedSeconds() + 1.0f;
+            for (const Unit& unit : mission.Units()) {
+                if (!unit.alive || unit.faction != Faction::Blue) {
+                    continue;
+                }
+                const Unit* target = nullptr;
+                float bestDistance = std::numeric_limits<float>::max();
+                for (const Unit& candidate : mission.Units()) {
+                    if (!candidate.alive || candidate.faction != Faction::Red) {
+                        continue;
+                    }
+                    const float dx = candidate.position.x - unit.position.x;
+                    const float dz = candidate.position.z - unit.position.z;
+                    const float distance = dx * dx + dz * dz;
+                    if (distance < bestDistance) {
+                        bestDistance = distance;
+                        target = &candidate;
+                    }
+                }
+                if (target != nullptr) {
+                    assert(mission.SelectAt(unit.position, 2.0f));
+                    assert(mission.CommandAt(target->position));
+                }
+            }
+            if (mission.CommandPoints() >= kStrikeCost) {
+                for (const Unit& candidate : mission.Units()) {
+                    if (candidate.alive && candidate.faction == Faction::Red) {
+                        assert(mission.ArmStrike());
+                        assert(mission.CommandAt(candidate.position));
+                        break;
+                    }
+                }
+            }
+        }
+        mission.Update(1.0 / 30.0);
+    }
+    assert(mission.Screen() == GameScreen::Victory);
+    assert(mission.AliveCount(Faction::Red) == 0);
+    assert(mission.KillCount() > 0);
+    assert(mission.UnlockedScenarioCount() >= 2);
+
+    std::printf("Tactics game: scenarios, pathing, combat, strike, determinism, and win path passed\n");
+}
+
+void TestWarGamePresentation() {
+    EnginePreview::EngineCore::Engine engine;
+    assert(engine.Initialize());
+    EnginePreview::EngineCore::VFX::VfxManager vfx;
+    EnginePreview::EngineCore::VFX::VfxQualityProfile profile{};
+    profile.maxTotalParticles = 1024;
+    profile.maxActiveEffects = 16;
+    profile.perEffectCapacity = 256;
+    profile.gpuSimulation = false;
+    profile.dynamicLights = true;
+    assert(vfx.Initialize(profile));
+    {
+        EnginePreview::Platform::Android::WarGame game;
+        assert(game.Initialize(engine, vfx));
+        assert(game.ActiveScene() != nullptr);
+        game.Simulation().SetUnlockedScenarioCount(
+            EnginePreview::EngineCore::Game::kScenarioCount);
+        for (std::size_t scenario = 0;
+             scenario < EnginePreview::EngineCore::Game::kScenarioCount; ++scenario) {
+            assert(game.StartScenario(scenario));
+            assert(game.ActiveScene() != nullptr);
+            game.HandleAction(2, false);
+            game.Update(1.0 / 60.0);
+            std::array<char, 128> overlay{};
+            std::array<char, 128> actions{};
+            assert(!game.OverlayText(overlay).empty());
+            assert(!game.ActionPanelText(actions).empty());
+            EnginePreview::EngineCore::Math::Vector3 ground{};
+            assert(game.ScreenToGround(480.0f, 270.0f, 960, 540, ground));
+            game.HandleWorldTap(ground);
+            game.PanCameraPixels(8.0f, -4.0f, 540);
+            game.ZoomCamera(1.1f);
+            game.FocusSelectedUnit();
+            game.Update(1.0 / 60.0);
+            game.ReturnToMenu();
+            assert(game.ActiveScene() != nullptr);
+        }
+        game.Shutdown();
+    }
+    engine.Shutdown();
+    std::printf("War game presentation: scene, HUD, touch orders, camera, and VFX bridge passed\n");
+}
+
 }  // namespace
 
 int main() {
@@ -1242,6 +1429,8 @@ int main() {
     TestTouchCameraController();
     TestVehicleSubsystem();
     TestParticleSystemAndVfx();
+    TestTacticsGame();
+    TestWarGamePresentation();
 
     const Math::Vector2 point2{3.0f, 4.0f};
     assert(NearlyEqual(point2.Length(), 5.0f));

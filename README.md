@@ -1,8 +1,32 @@
-# Engine Preview
+# Frontline Command
 
-Engine Preview is the first native Android shell for a future custom 3D engine. It uses **C++20**, the **Android NDK**, **CMake**, **Gradle**, and **Vulkan**. There is no Unity, Unreal, Java rendering layer, or runtime third-party dependency.
+**Frontline Command** is a complete first-release native Android real-time tactics game built on the existing custom **C++20 / Vulkan Engine Preview** codebase. There is no Unity, Unreal, Java rendering layer, TypeScript gameplay runtime, or runtime third-party dependency.
 
-On a Vulkan-capable device, the app creates an Android Vulkan surface and swapchain and offers five in-app previews: the original PBR material sample, procedural Earth, heightmap terrain, a low-poly vehicle drive scene, and a visual effects (VFX) test range. The metallic-roughness PBR path combines GGX direct lighting, directional/point/spot lights, directional shadows, ambient irradiance, an equirectangular environment-map foundation, Reinhard tone mapping, and gamma correction. Earth uses generated land/ocean texture data and a view-dependent atmosphere rim; terrain uses generated height samples and camera-distance LOD. The vehicle scene demonstrates a modular chassis, steerable wheels or animated track treads, mass-sensitive acceleration, braking and drag, a follow/orbit camera, and virtual touch controls. Shared mesh/material resources and fixed-size component arrays keep per-frame vehicle updates allocation-free; wheel geometry switches between low/high detail by camera distance. On-screen controls select scenes and cameras, while the HUD reports FPS, engine/GPU frame timing, and estimated GPU resource memory. Vulkan is optional: presentation, depth, and shadow formats are checked at runtime. If Vulkan or a required capability is unavailable, a lightweight software status screen is shown and the detailed reason is written to logcat.
+The uploaded `rok-main.zip` reference inspired the military-scenario concept: a geographic battlefield, blue/red forces, land/air/naval units, movement and attack orders, scenario scripting concepts, artillery/missile strikes, and scenario objectives. This repository is **not a port** of the reference web application or its engine. Gameplay, presentation, input, progression, and tests are implemented from scratch in C++20 using our existing scene, vehicle, geometry, lighting, VFX, and Vulkan systems. The five engine preview scenes and vehicle/VFX test systems remain in the codebase.
+
+## Playable first release
+
+The APK launches directly into the game, not into an engine preview. It contains three unlockable missions:
+
+| Mission | Battlefield | Objective |
+|---|---|---|
+| Valley — River Crossing | River, bridges, forests/highlands | Cross the river and eliminate the eastern force |
+| Strait — Naval Blockade | Central channel and coastal corridor | Break the naval blockade with ships, drones, and coastal units |
+| Desert — Armored Storm | Open desert and mountain passes | Defeat the armored column; air strikes are decisive |
+
+Every mission has a complete loop: briefing/menu, deployment, orders and combat, victory/defeat, rewards/unlocks, retry, and the next mission. Victory means eliminating all red forces. Defeat occurs when all blue forces are lost or the mission timer expires. Mission unlocks are saved in the app's private internal storage. The simulation is deterministic at a fixed 60 Hz and supports pause and 1x/2x speed.
+
+### Touch controls
+
+- **Tap a blue unit** to select it. The selected unit, its current target, health, and command points are shown in the HUD.
+- **Tap ground** to issue a terrain-aware movement order. **Tap an enemy** for an explicit attack order. Units also acquire nearby targets and fire automatically.
+- **Right half of STRIKE** arms a 40-CP air strike; tap the battlefield to designate the impact point. The left half cancels it.
+- **One-finger drag** pans the tactical camera and **pinch** zooms. Camera movement does not issue orders.
+- The action panel provides pause/resume, next-unit selection, speed, retry, main menu, and mission-brief/help controls.
+
+Terrain matters: land units cannot enter water or mountains, ships require water, aircraft fly over terrain, and A* pathfinding routes units around blocked cells. Infantry, armored vehicles, tanks, artillery, drones, warships, air-defense vehicles, and rocket launchers have distinct health, range, speed, damage, projectile, sight, and area-effect parameters.
+
+The renderer uses metallic-roughness PBR, directional shadows, procedural low-poly unit models, animated selection/target/strike rings, floating health bars, and the existing pooled VFX system for sparks, impacts, explosions, and strike effects. Vulkan is optional at install time: if initialization fails, the app shows the software diagnostic screen and writes the detailed reason to logcat.
 
 ## Requirements
 
@@ -46,15 +70,17 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.enginepreview/android.app.NativeActivity
 ```
 
-For initialization and rendering diagnostics:
+For initialization, gameplay, and rendering diagnostics:
 
 ```sh
 adb logcat -s EnginePreview
 ```
 
+Launch opens the mission menu. Progress is stored at the app's private `internalDataPath/frontline_progress.txt`; uninstalling the app or clearing its data resets unlocks. No network permission or account is required.
+
 ## GitHub Actions
 
-`.github/workflows/android.yml` runs the dependency-free C++20 Engine Core tests and builds `assembleDebug` on every push and pull request; it can also be run manually. A successful run uploads **`app-debug.apk`** as the `engine-preview-debug-apk-<run number>` artifact for 14 days. The workflow installs the pinned SDK, NDK, and CMake packages and emits test, Gradle, and CMake errors in the job log.
+`.github/workflows/android.yml` runs the dependency-free C++20 Engine Core tests and builds `assembleDebug` on every push and pull request; it can also be run manually. A successful run uploads **`app-debug.apk`** as the `frontline-command-debug-apk-<run number>` artifact for 14 days. The workflow installs the pinned SDK, NDK, and CMake packages and emits test, Gradle, and CMake errors in the job log.
 
 ## Architecture
 
@@ -69,6 +95,9 @@ app/src/main/cpp/
     Math/                           Vector2, Vector3, Matrix4, Quaternion
     Transform/                      Position, rotation, scale, local/world matrices
     Engine.h/.cpp                   Core lifecycle, time, scene, and input coordinator
+  Engine/Game/
+    TacticsGame.h/.cpp                Deterministic RTS simulation: scenarios, terrain,
+                                    A* paths, combat, strikes, AI, and win/loss state
   Engine/Scene/
     Scene.h/.cpp                    Scene state, camera, lighting, and update hook
     SceneManager.h/.cpp             Scene ownership and activation
@@ -100,6 +129,8 @@ app/src/main/cpp/
   Platform/Android/
     AndroidApp.h, AndroidApp.cpp    NativeActivity lifecycle/event/input bridge,
                                     five preview scenes, VFX controls, and perf logging
+    WarGame.h/.cpp                  Playable game scene/HUD/orders, tactical camera,
+                                    procedural unit visuals, progression, and VFX bridge
     FallbackScreen.h/.cpp           Software error/status screen
   Graphics/Vulkan/
     VulkanRenderer.h/.cpp           Swapchain, PBR/atmosphere meshes, timestamp queries,
@@ -118,16 +149,19 @@ app/build.gradle                     Android application / ABI configuration
 build.gradle, settings.gradle        Gradle project configuration
 gradle/wrapper/                     Gradle 8.9 wrapper
 .github/workflows/android.yml        Host tests and automated debug APK build
-tests/EngineCoreTests.cpp            Host core, terrain, lighting, vehicle, VFX, and camera tests
+tests/EngineCoreTests.cpp            Host core, terrain, lighting, vehicle, VFX, camera,
+                                    and gameplay simulation tests
 ```
 
-`Platform/Android` owns NativeActivity lifecycle events, Android touch input, and the native surface. `SceneManager` switches between five in-app previews—PBR materials, Earth, a terrain tile, vehicle driving, and the VFX test range—without creating another application or renderer. Each scene supports independently configured perspective/orthographic cameras. The vehicle scene is the default; the bottom-left panel cycles scenes, while the bottom-right panel edits material/scene settings. `Camera` supplies right-handed Vulkan-depth projections, FOV/clipping controls, orbit framing, focus, and free-look transforms. The touch controller supports smoothed one-finger orbit/look, two-finger pinch zoom/dolly and pan, Orbit/Free-Fly/First-Person modes, sensitivity, and movement speed. Vehicle drive input is a separate allocation-free multi-pointer controller so throttle, brake, and left/right steering can be held together with camera gestures.
+`Platform/Android` owns NativeActivity lifecycle events, Android touch input, and the native surface. `SceneManager` owns the active game scene plus the five retained in-app previews—PBR materials, Earth, a terrain tile, vehicle driving, and the VFX test range—without creating another application or renderer. Each scene supports independently configured perspective/orthographic cameras. `WarGame` builds the mission menu and battlefield scenes, translates touch gestures into selection/orders/camera controls, formats the game HUD/action panels, presents procedural units and health bars, and maps deterministic combat events into VFX. The bottom-left panel cycles scenes in preview mode, while the bottom-right panel edits material/scene settings. `Camera` supplies right-handed Vulkan-depth projections, FOV/clipping controls, orbit framing, focus, and free-look transforms. The touch controller supports smoothed one-finger orbit/look, two-finger pinch zoom/dolly and pan, Orbit/Free-Fly/First-Person modes, sensitivity, and movement speed. Vehicle drive input is a separate allocation-free multi-pointer controller so throttle, brake, and left/right steering can be held together with camera gestures.
 
-`PlanetSurfaceGenerator` maps latitude/longitude to a unit direction and generates radius-based indexed spheres with equirectangular UVs. Earth is a 48-by-24 tessellated globe with a deterministic 256-by-128 RGBA8 sRGB land/ocean texture, an animated axial rotation, and a slightly larger shell whose Vulkan fragment path adds a view-angle rim tint. The camera panel switches scenes and cameras, zooms, changes navigation mode/sensitivity/speed, focuses the subject, and resets the view. The vehicle scene is the default; the existing PBR material preview remains available from the same panel.
+`PlanetSurfaceGenerator` maps latitude/longitude to a unit direction and generates radius-based indexed spheres with equirectangular UVs. Earth is a 48-by-24 tessellated globe with a deterministic 256-by-128 RGBA8 sRGB land/ocean texture, an animated axial rotation, and a slightly larger shell whose Vulkan fragment path adds a view-angle rim tint. In preview mode, the camera panel switches scenes and cameras, zooms, changes navigation mode/sensitivity/speed, focuses the subject, and resets the view. The game uses a separate orthographic tactical camera and gesture path so camera drags are never mistaken for unit orders. The existing PBR material preview remains available from the preview panel.
 
 `TerrainHeightmap` stores normalized single-channel samples and provides bilinear sampling. `TerrainMeshGenerator` creates one selected tile at a time, computes height-gradient normals and repeated UVs, and builds three pre-sized mesh levels. The sample terrain uses a procedural 128-by-128 height field, requests one of 16 tiles, and switches 48/24/12-cell meshes at camera-distance thresholds. Only the active level is submitted initially; Vulkan caches a level only after it is selected. Earth, height, terrain-color, and prior PBR textures are generated in code. **No third-party Earth, heightmap, or terrain image assets are included**, so there are no external texture-license or attribution obligations for these previews.
 
 `VehicleSystem::Vehicle` owns a fixed-capacity set of components for the chassis, cabin, axles, wheels, track treads, and accent meshes. Both procedural vehicle models are generated from existing primitive/mesh data, with material colors supplied by the app. Wheeled mode applies steering and throttle to front/rear wheels, animates wheel spin, and models braking, rolling drag, and mass-dependent acceleration; tracked mode converts throttle and steer input into left/right track speed for skid steering and advances repeating tread pads. Lifecycle operations are Start/Stop/Pause/Resume/Reset, while Update clamps extreme frame deltas and writes all component transforms through `SceneGraph`. Wheel meshes have separate low/high-detail models selected by camera distance; the terrain-friendly vehicle root has no physics or collision dependency. `VehicleFollowCamera` samples the root world transform, keeps a configurable offset/look height, and damps position and zoom without discarding the user's orbit and pinch controls.
+
+`TacticsGame` is independent of Android and Vulkan. It owns terrain cells, unit state, deterministic RNG, fixed-step updates, terrain/domain-aware A* pathfinding, target acquisition, projectile/area damage, AI, command points, timed air strikes, scenario unlocks, and victory/defeat transitions. `WarGame` is a presentation/input adapter over that simulation rather than a second gameplay implementation.
 
 `VfxManager` owns a bounded effect-slot pool and reusable fixed-capacity particle pools. Presets cover fire, dense and light smoke, dust, sparks, fog, flash, shockwaves, and a staged cinematic explosion. `ParticleEmitterConfig` controls capacity, emission shape/rate, size, color/alpha, lifetime, speed, spread, gravity, wind, drag, turbulence, rotation, texture, blend mode, and CPU/GPU simulation; `VfxSpawnDesc` adds looping, duration, delay, intensity, scale, and scene-object attachment. Sequential steps use the same clock for synchronized flash/shockwave/fire/spark/smoke timing; stopping a sequence stops all of its children. `VfxFrame` is renderer-neutral and carries CPU instances, GPU spawn/state data, per-effect simulation parameters, render batches, and dynamic flash lights. Vulkan compute particles use storage buffers plus an indirect draw, with a CPU-simulation fallback when compute is unavailable. The VFX scene provides fire, both smoke densities, dust, sparks, and a synchronized virtual explosion, with touch controls for stop/replay and individual loop toggles. Distance LOD lowers emission, far effects are culled, and quality profiles bound total particles and active effects.
 
@@ -139,7 +173,7 @@ The logger is platform-neutral and Android routes it to logcat. Host C++20 tests
 
 - NativeActivity start/resume/pause/stop/destroy, focus, window create/destroy, and low-memory events are forwarded into the engine lifecycle.
 - Window-size/configuration changes trigger swapchain recreation; a newly created surface rebuilds the Vulkan renderer. The manifest allows normal orientation and screen-size changes.
-- Android pointer events feed the reusable primary-touch input state, camera controller, and vehicle touch controller. Bottom panels switch PBR/Earth/Terrain/Vehicle/VFX scenes, camera modes and projections, zoom, sensitivity, movement speed, focus/reset, material values, and terrain/vehicle LOD overrides. In the vehicle scene, the left/right screen edges steer and the bottom split controls brake/throttle; vehicle actions provide drive mode, start/pause/resume, reset, follow camera, and wheel LOD controls. In the VFX scene, the action panel triggers/stops the cinematic explosion and toggles fire, both smoke densities, dust, and sparks; scene reset restarts the timed effect showcase.
+- Android pointer events feed the reusable primary-touch input state, game order/camera gestures, camera controller, and vehicle touch controller. Game touch handling separates tap, drag, pinch, and action-panel gestures so camera movement does not issue accidental orders. In preview mode, bottom panels switch PBR/Earth/Terrain/Vehicle/VFX scenes, camera modes and projections, zoom, sensitivity, movement speed, focus/reset, material values, and terrain/vehicle LOD overrides. In the vehicle scene, the left/right screen edges steer and the bottom split controls brake/throttle; vehicle actions provide drive mode, start/pause/resume, reset, follow camera, and wheel LOD controls. In the VFX scene, the action panel triggers/stops the cinematic explosion and toggles fire, both smoke densities, dust, and sparks; scene reset restarts the timed effect showcase.
 - Vulkan reports estimated resource memory and GPU frame time when timestamp queries are supported; otherwise it reports engine frame delta. Vulkan initialization/frame errors go to logcat, and the fallback screen displays refreshed timing statistics.
-- No Android emulator or physical-device rendering/touch run is available in this repository environment. Earth/terrain/particle shader output, Adreno/Mali frame time, memory behavior, and visual quality still require target-device verification; capture screenshots on-device after installing the APK. Host VFX stress timings are CPU-only and are not GPU frame-time or device-performance measurements.
-- This remains an engine foundation: CPU tests validate data and mesh generation but do not execute Vulkan shaders. GPU particle simulation is available only when the selected graphics queue family supports compute and the required workgroup limits; the renderer reports and falls back to CPU simulation. Image-based lighting uses an unfiltered lat-long sample and directional shadows are the only shadow type. The core input state tracks one primary pointer while the camera and vehicle controllers consume multi-pointer gesture state. Vehicle motion is kinematic and intentionally has no collision, suspension, terrain-height, drivetrain, or rigid-body simulation; there is no asset importer, audio, rigid-body physics, or gameplay damage. The virtual explosion is a visual/audio-free cinematic effect, not a physics simulation.
+- No Android emulator or physical-device rendering/touch run is available in this repository environment. Earth/terrain/game/particle shader output, touch ergonomics, Adreno/Mali frame time, memory behavior, and visual quality still require target-device verification; capture screenshots and profiling data on-device after installing the APK. Host VFX stress timings are CPU-only and are not GPU frame-time or device-performance measurements.
+- This is a gameplay-first first release, not a claim of production-grade rendering or simulation. CPU tests validate gameplay state and data/mesh generation but do not execute Vulkan shaders. GPU particle simulation is available only when the selected graphics queue family supports compute and the required workgroup limits; the renderer reports and falls back to CPU simulation. Image-based lighting uses an unfiltered lat-long sample and directional shadows are the only shadow type. The core input state tracks one primary pointer while the game, camera, and vehicle controllers consume multi-pointer gesture state. Combat, movement, and explosions are deterministic gameplay approximations, not rigid-body physics. Vehicle motion is kinematic and intentionally has no collision, suspension, terrain-height, drivetrain, or rigid-body simulation; there is no asset importer, audio, or physics-based destruction.

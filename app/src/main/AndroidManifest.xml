@@ -8,14 +8,14 @@
     <application
         android:allowBackup="false"
         android:hasCode="false"
-        android:label="Engine Preview"
+        android:label="Frontline Command"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
             android:name="android.app.NativeActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|density|uiMode"
             android:exported="true"
-            android:label="Engine Preview"
+            android:label="Frontline Command"
             android:screenOrientation="unspecified"
             android:theme="@android:style/Theme.Material.NoActionBar">
             <meta-data
