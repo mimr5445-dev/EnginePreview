@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Core/RenderSettings.h"
@@ -29,7 +30,7 @@ public:
 
     bool Initialize(ANativeWindow* window, std::string& error);
     bool RecreateSwapchain(std::string& error);
-    FrameResult Draw(std::string& error);
+    FrameResult Draw(std::string_view overlayText, std::string& error);
     void Shutdown() noexcept;
 
     bool IsReady() const noexcept { return ready_; }
@@ -48,7 +49,10 @@ private:
     bool CreateFramebuffers(std::string& error);
     bool CreateCommandBuffers(std::string& error);
     bool CreateSyncObjects(std::string& error);
-    bool RecordCommandBuffer(VkCommandBuffer commandBuffer, std::uint32_t imageIndex, std::string& error);
+    bool RecordCommandBuffer(VkCommandBuffer commandBuffer,
+                             std::uint32_t imageIndex,
+                             std::string_view overlayText,
+                             std::string& error);
 
     void DestroySyncObjects() noexcept;
     void DestroySwapchainResources() noexcept;

@@ -1,45 +1,42 @@
 #include "Core/Log.h"
 
-#include <android/log.h>
+#include "Engine/Core/Logger/Logger.h"
 
 #include <cstdarg>
 
 namespace EnginePreview::Core {
 namespace {
 
-constexpr char kLogTag[] = "EnginePreview";
-
-void LogMessage(int priority, const char* format, std::va_list arguments) {
-    __android_log_vprint(priority, kLogTag, format, arguments);
-}
+using EnginePreview::EngineCore::Logging::LogLevel;
+using EnginePreview::EngineCore::Logging::Logger;
 
 }  // namespace
 
 void LogVerbose(const char* format, ...) {
     std::va_list arguments;
     va_start(arguments, format);
-    LogMessage(ANDROID_LOG_VERBOSE, format, arguments);
+    Logger::Global().WriteV(LogLevel::Verbose, format, arguments);
     va_end(arguments);
 }
 
 void LogInfo(const char* format, ...) {
     std::va_list arguments;
     va_start(arguments, format);
-    LogMessage(ANDROID_LOG_INFO, format, arguments);
+    Logger::Global().WriteV(LogLevel::Info, format, arguments);
     va_end(arguments);
 }
 
 void LogWarn(const char* format, ...) {
     std::va_list arguments;
     va_start(arguments, format);
-    LogMessage(ANDROID_LOG_WARN, format, arguments);
+    Logger::Global().WriteV(LogLevel::Warning, format, arguments);
     va_end(arguments);
 }
 
 void LogError(const char* format, ...) {
     std::va_list arguments;
     va_start(arguments, format);
-    LogMessage(ANDROID_LOG_ERROR, format, arguments);
+    Logger::Global().WriteV(LogLevel::Error, format, arguments);
     va_end(arguments);
 }
 
