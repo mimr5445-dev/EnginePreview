@@ -12,3 +12,13 @@ Treat `RM` as the game engine repository; Android applications and demonstration
 - For host-testable changes, add focused coverage in `tests/EngineCoreTests.cpp`.
 - Run the smallest relevant build/test first, then the full engine test command or debug APK build when applicable.
 - Update `README.md` when changing architecture or public entry points.
+
+## Multi-agent task claiming
+
+Before changing any file, read `docs/AGENT_CONSTITUTION.md` (especially section
+10), `docs/CURRENT_TASK.md`, `docs/PROGRESS.md`, and the latest reports/logs.
+Never edit a task already claimed `IN_PROGRESS` by another agent. Publish the
+claim (`IN_PROGRESS`, agent id, UTC time, branch, scope) with a commit and push
+before implementation. Keep the heartbeat and next action current, and write a
+complete HANDOFF before stopping. A claim does not authorize merging: merge
+only after successful CI and owner authorization.
