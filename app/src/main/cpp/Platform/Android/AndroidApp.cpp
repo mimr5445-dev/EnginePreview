@@ -5,8 +5,11 @@
 #include "Engine/Core/Engine.h"
 #include "Engine/Core/Logger/Logger.h"
 #include "Engine/Geometry/PrimitiveGenerator.h"
+#include "Engine/Geometry/Texture2D.h"
+#include "Engine/Lighting/SceneLighting.h"
 #include "Engine/Scene/CameraTouchController.h"
 #include "Engine/Scene/Scene.h"
+#include "Graphics/Vulkan/OverlayLayout.h"
 #include "Graphics/Vulkan/VulkanRenderer.h"
 #include "Platform/Android/FallbackScreen.h"
 
@@ -26,12 +29,21 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace EnginePreview::Platform::Android {
 namespace {
 
 using EnginePreview::EngineCore::Engine;
 using EnginePreview::EngineCore::EngineStatistics;
+using EnginePreview::EngineCore::Scene::Camera;
+using EnginePreview::EngineCore::Scene::CameraNavigationMode;
+using EnginePreview::EngineCore::Geometry::Material;
+using EnginePreview::EngineCore::Geometry::MaterialPtr;
+using EnginePreview::EngineCore::Geometry::Texture2D;
+using EnginePreview::EngineCore::Geometry::TextureColorSpace;
+using EnginePreview::EngineCore::Geometry::TexturePtr;
 using EnginePreview::EngineCore::Input::TouchEvent;
 using EnginePreview::EngineCore::Input::TouchPhase;
 using EnginePreview::EngineCore::Logging::LogLevel;
@@ -43,7 +55,15 @@ struct ActivityState {
     Engine engine{};
     Scene* previewScene = nullptr;
     EnginePreview::EngineCore::Scene::SceneObjectId previewCubeId = 0;
+    std::array<EnginePreview::EngineCore::Scene::SceneObjectId, 3> previewObjectIds{};
+    std::array<EnginePreview::EngineCore::Scene::Camera::State,
+               EnginePreview::EngineCore::Scene::Scene::kMaximumCameraCount> cameraHomes{};
+    std::size_t cameraHomeCount = 0;
+    std::array<MaterialPtr, 3> previewMaterials{};
+    std::size_t selectedMaterialIndex = 0;
+    std::int32_t controlPanelPointerId = -1;
     float cubeRotationRadians = 0.0f;
+    float animationTimeSeconds = 0.0f;
     EnginePreview::EngineCore::Scene::CameraTouchController cameraTouchController{};
     Core::RenderSettings renderSettings{};
     Graphics::VulkanRenderer renderer{renderSettings};
@@ -91,43 +111,372 @@ void SetFallback(ActivityState& state, const char* headline, const char* detail)
     state.fallbackDirty = true;
 }
 
-bool InitializePreviewScene(ActivityState& state) {
-    using EnginePreview::EngineCore::Geometry::Material;
-    using EnginePreview::EngineCore::Geometry::PrimitiveGenerator;
+enum class ControlPanelKind : std::uint8_t {
+    None,
+    Camera,
+    Material,
+};
 
-    Scene& scene = state.engine.Scenes().CreateScene("Engine Preview Scene");
+struct ControlPanelHit final {
+    ControlPanelKind panel = ControlPanelKind::None;
+    std::uint32_t row = 0;
+    bool rightHalf = false;
+};
+
+ControlPanelHit HitControlPanel(const android_app* app, float x, float y) noexcept {
+    if (app == nullptr || app->window == nullptr || !std::isfinite(x) || !std::isfinite(y)) {
+        return {};
+    }
+    const std::int32_t width = ANativeWindow_getWidth(app->window);
+    const std::int32_t height = ANativeWindow_getHeight(app->window);
+    if (width <= 0 || height <= 0) {
+        return {};
+    }
+    const auto layout = EnginePreview::Graphics::Vulkan::CalculatePreviewOverlayLayout(
+        static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
+    const float left = static_cast<float>(EnginePreview::Graphics::Vulkan::kOverlayTextMargin);
+    const float right = left + static_cast<float>(layout.controlWidth);
+    if (x < left || x >= right) {
+        return {};
+    }
+    const float rowHeight = static_cast<float>(6u * layout.scale);
+    const bool rightHalf = x >= left + static_cast<float>(layout.controlWidth) * 0.5f;
+    if (y >= static_cast<float>(layout.cameraPanelY) &&
+        y < static_cast<float>(layout.cameraPanelY + layout.cameraPanelHeight)) {
+        return {ControlPanelKind::Camera,
+                static_cast<std::uint32_t>((y - static_cast<float>(layout.cameraPanelY)) / rowHeight),
+                rightHalf};
+    }
+    if (y >= static_cast<float>(layout.materialPanelY) &&
+        y < static_cast<float>(layout.materialPanelY + layout.materialPanelHeight)) {
+        return {ControlPanelKind::Material,
+                static_cast<std::uint32_t>((y - static_cast<float>(layout.materialPanelY)) / rowHeight),
+                rightHalf};
+    }
+    return {};
+}
+
+bool IsControlPanelPoint(const android_app* app, float x, float y) noexcept {
+    return HitControlPanel(app, x, y).panel != ControlPanelKind::None;
+}
+
+bool SelectedPreviewObjectPosition(const ActivityState& state,
+                                   EnginePreview::EngineCore::Math::Vector3& position) noexcept {
+    if (state.previewScene == nullptr || state.selectedMaterialIndex >= state.previewObjectIds.size()) {
+        return false;
+    }
+    const SceneObject* const object = state.previewScene->Graph().FindObject(
+        state.previewObjectIds[state.selectedMaterialIndex]);
+    if (object == nullptr || !object->IsActiveInHierarchy()) {
+        return false;
+    }
+    position = object->WorldMatrix().TransformPoint({});
+    return std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z);
+}
+
+void FocusSelectedPreviewObject(ActivityState& state) noexcept {
+    if (state.previewScene == nullptr) {
+        return;
+    }
+    EnginePreview::EngineCore::Math::Vector3 position{};
+    if (!SelectedPreviewObjectPosition(state, position)) {
+        return;
+    }
+    Camera& camera = state.previewScene->ActiveCamera();
+    state.cameraTouchController.SetNavigationMode(CameraNavigationMode::Orbit);
+    if (camera.Projection() == EnginePreview::EngineCore::Scene::ProjectionType::Orthographic) {
+        camera.SetOrthographicHeight(5.0f);
+        camera.FocusOn(position, camera.OrbitDistance());
+    } else {
+        camera.FocusOn(position, 4.8f);
+    }
+}
+
+void ResetPreviewView(ActivityState& state) noexcept {
+    if (state.previewScene == nullptr) {
+        return;
+    }
+    Scene& scene = *state.previewScene;
+    for (std::size_t index = 0; index < state.cameraHomeCount; ++index) {
+        Camera* const camera = scene.CameraAt(index);
+        if (camera != nullptr) {
+            camera->RestoreState(state.cameraHomes[index]);
+        }
+    }
+    scene.SetActiveCamera(0);
+    state.cameraTouchController.SetNavigationMode(CameraNavigationMode::Orbit);
+    state.cameraTouchController.SetSensitivity(1.0f);
+    state.cameraTouchController.SetMovementSpeed(4.0f);
+    state.cameraTouchController.Reset();
+}
+
+void ApplyControlPanelTap(ActivityState& state, const android_app* app,
+                          float x, float y) noexcept {
+    const ControlPanelHit hit = HitControlPanel(app, x, y);
+    if (hit.panel == ControlPanelKind::None) {
+        return;
+    }
+    const bool increase = hit.rightHalf;
+    if (hit.panel == ControlPanelKind::Material) {
+        if (hit.row == 0u) {
+            constexpr std::size_t materialCount = 3;
+            state.selectedMaterialIndex = increase
+                ? (state.selectedMaterialIndex + 1u) % materialCount
+                : (state.selectedMaterialIndex + materialCount - 1u) % materialCount;
+            return;
+        }
+        if (state.selectedMaterialIndex >= state.previewMaterials.size()) {
+            return;
+        }
+        MaterialPtr& selected = state.previewMaterials[state.selectedMaterialIndex];
+        if (selected == nullptr) {
+            return;
+        }
+        const float adjustment = increase ? 0.05f : -0.05f;
+        if (hit.row == 1u) {
+            selected->roughness = std::clamp(selected->roughness + adjustment, 0.04f, 1.0f);
+        } else if (hit.row == 2u) {
+            selected->metallic = std::clamp(selected->metallic + adjustment, 0.0f, 1.0f);
+        }
+        return;
+    }
+
+    if (state.previewScene == nullptr) {
+        return;
+    }
+    Scene& scene = *state.previewScene;
+    switch (hit.row) {
+        case 0u: {
+            constexpr std::array<CameraNavigationMode, 3> modes{
+                CameraNavigationMode::Orbit,
+                CameraNavigationMode::FreeFly,
+                CameraNavigationMode::FirstPerson,
+            };
+            std::size_t current = 0;
+            for (std::size_t index = 0; index < modes.size(); ++index) {
+                if (state.cameraTouchController.NavigationMode() == modes[index]) {
+                    current = index;
+                    break;
+                }
+            }
+            current = increase ? (current + 1u) % modes.size()
+                               : (current + modes.size() - 1u) % modes.size();
+            state.cameraTouchController.SetNavigationMode(modes[current], scene.ActiveCamera());
+            if (modes[current] == CameraNavigationMode::Orbit) {
+                EnginePreview::EngineCore::Math::Vector3 position{};
+                if (SelectedPreviewObjectPosition(state, position)) {
+                    scene.ActiveCamera().FocusOn(position);
+                }
+            }
+            break;
+        }
+        case 1u: {
+            const std::size_t cameraCount = scene.CameraCount();
+            if (cameraCount > 1u) {
+                const std::size_t current = scene.ActiveCameraIndex();
+                const std::size_t next = increase ? (current + 1u) % cameraCount
+                                                  : (current + cameraCount - 1u) % cameraCount;
+                scene.SetActiveCamera(next);
+                state.cameraTouchController.Reset();
+            }
+            break;
+        }
+        case 2u:
+            state.cameraTouchController.RequestZoomStep(increase ? 1.0f : -1.0f);
+            break;
+        case 3u:
+            state.cameraTouchController.AdjustSensitivity(increase ? 0.25f : -0.25f);
+            break;
+        case 4u:
+            state.cameraTouchController.AdjustMovementSpeed(increase ? 0.5f : -0.5f);
+            break;
+        case 5u:
+            if (increase) {
+                ResetPreviewView(state);
+            } else {
+                FocusSelectedPreviewObject(state);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+float StoneHeight(int x, int y) noexcept {
+    constexpr int dimension = 64;
+    const int wrappedX = (x % dimension + dimension) % dimension;
+    const int wrappedY = (y % dimension + dimension) % dimension;
+    const float fx = static_cast<float>(wrappedX);
+    const float fy = static_cast<float>(wrappedY);
+    const float broad = std::sin(fx * 0.31f + std::sin(fy * 0.17f)) *
+                        std::cos(fy * 0.27f - fx * 0.09f);
+    const float grain = std::sin((fx + fy) * 1.13f) * std::cos((fx - fy) * 0.83f);
+    return 0.5f + 0.27f * broad + 0.12f * grain;
+}
+
+std::uint8_t ToByte(float value) noexcept {
+    return static_cast<std::uint8_t>(std::clamp(value, 0.0f, 255.0f) + 0.5f);
+}
+
+std::array<TexturePtr, 3> CreateStoneMaps() {
+    constexpr std::uint32_t dimension = 64;
+    constexpr std::size_t pixelCount = dimension * dimension;
+    std::vector<std::uint8_t> albedo(pixelCount * 4u);
+    std::vector<std::uint8_t> normal(pixelCount * 4u);
+    std::vector<std::uint8_t> metallicRoughness(pixelCount * 4u);
+    for (std::uint32_t y = 0; y < dimension; ++y) {
+        for (std::uint32_t x = 0; x < dimension; ++x) {
+            const std::size_t pixel = static_cast<std::size_t>(y) * dimension + x;
+            const float height = StoneHeight(static_cast<int>(x), static_cast<int>(y));
+            const float grain = std::sin(static_cast<float>(x * 7u + y * 11u) * 0.37f);
+            albedo[pixel * 4u + 0u] = ToByte(70.0f + 80.0f * height + 9.0f * grain);
+            albedo[pixel * 4u + 1u] = ToByte(68.0f + 77.0f * height + 8.0f * grain);
+            albedo[pixel * 4u + 2u] = ToByte(64.0f + 75.0f * height + 7.0f * grain);
+            albedo[pixel * 4u + 3u] = 255u;
+
+            const float slopeX = (StoneHeight(static_cast<int>(x) + 1, static_cast<int>(y)) -
+                                  StoneHeight(static_cast<int>(x) - 1, static_cast<int>(y))) * 3.4f;
+            const float slopeY = (StoneHeight(static_cast<int>(x), static_cast<int>(y) + 1) -
+                                  StoneHeight(static_cast<int>(x), static_cast<int>(y) - 1)) * 3.4f;
+            const auto n = EnginePreview::EngineCore::Math::Vector3{-slopeX, -slopeY, 1.0f}.Normalized();
+            normal[pixel * 4u + 0u] = ToByte((n.x * 0.5f + 0.5f) * 255.0f);
+            normal[pixel * 4u + 1u] = ToByte((n.y * 0.5f + 0.5f) * 255.0f);
+            normal[pixel * 4u + 2u] = ToByte((n.z * 0.5f + 0.5f) * 255.0f);
+            normal[pixel * 4u + 3u] = 255u;
+
+            metallicRoughness[pixel * 4u + 0u] = 255u;
+            metallicRoughness[pixel * 4u + 1u] = ToByte(190.0f + 55.0f * height);
+            metallicRoughness[pixel * 4u + 2u] = 8u;
+            metallicRoughness[pixel * 4u + 3u] = 255u;
+        }
+    }
+    return {
+        std::make_shared<Texture2D>(dimension, dimension, std::move(albedo), TextureColorSpace::SRGB),
+        std::make_shared<Texture2D>(dimension, dimension, std::move(normal), TextureColorSpace::Linear),
+        std::make_shared<Texture2D>(dimension, dimension, std::move(metallicRoughness),
+                                    TextureColorSpace::Linear),
+    };
+}
+
+bool InitializePreviewScene(ActivityState& state) {
+    using EnginePreview::EngineCore::Geometry::PrimitiveGenerator;
+    using EnginePreview::EngineCore::Lighting::DirectionalLight;
+    using EnginePreview::EngineCore::Lighting::PointLight;
+    using EnginePreview::EngineCore::Lighting::SpotLight;
+
+    Scene& scene = state.engine.Scenes().CreateScene("PBR Material Preview");
     SceneObject* const root = scene.Graph().AddObject("Scene Root");
     if (root == nullptr) {
         return false;
     }
-    SceneObject* const cube = scene.Graph().AddObject("Rotating Cube", root);
-    SceneObject* const sphere = scene.Graph().AddObject("Preview Sphere", root);
-    if (cube == nullptr || sphere == nullptr) {
+    SceneObject* const goldSphere = scene.Graph().AddObject("Metallic Gold Sphere", root);
+    SceneObject* const stoneSphere = scene.Graph().AddObject("Rough Stone Sphere", root);
+    SceneObject* const metalCube = scene.Graph().AddObject("Reflective Metal Cube", root);
+    SceneObject* const floor = scene.Graph().AddObject("Shadow Receiving Floor", root);
+    if (goldSphere == nullptr || stoneSphere == nullptr || metalCube == nullptr || floor == nullptr) {
         return false;
     }
 
-    cube->SetMesh(PrimitiveGenerator::Cube());
-    cube->SetMaterial(Material({0.95f, 0.27f, 0.16f}));
-    cube->GetTransform().SetPosition({-0.72f, 0.0f, 0.0f});
-    cube->GetTransform().SetScale({1.05f, 1.05f, 1.05f});
-    sphere->SetMesh(PrimitiveGenerator::Sphere());
-    sphere->SetMaterial(Material({0.14f, 0.55f, 0.95f}));
-    sphere->GetTransform().SetPosition({0.72f, 0.0f, 0.0f});
-    sphere->GetTransform().SetScale({1.05f, 1.05f, 1.05f});
+    MaterialPtr gold = std::make_shared<Material>(EnginePreview::EngineCore::Math::Vector3{0.92f, 0.48f, 0.12f});
+    gold->metallic = 1.0f;
+    gold->roughness = 0.19f;
+    MaterialPtr stone = std::make_shared<Material>(EnginePreview::EngineCore::Math::Vector3{1.0f, 1.0f, 1.0f});
+    stone->metallic = 0.02f;
+    stone->roughness = 0.88f;
+    const auto stoneMaps = CreateStoneMaps();
+    stone->baseColorTexture = stoneMaps[0];
+    stone->normalTexture = stoneMaps[1];
+    stone->metallicRoughnessTexture = stoneMaps[2];
+    MaterialPtr silver = std::make_shared<Material>(EnginePreview::EngineCore::Math::Vector3{0.74f, 0.82f, 0.96f});
+    silver->metallic = 0.96f;
+    silver->roughness = 0.11f;
+    MaterialPtr ground = std::make_shared<Material>(EnginePreview::EngineCore::Math::Vector3{0.19f, 0.22f, 0.29f});
+    ground->metallic = 0.0f;
+    ground->roughness = 0.94f;
+
+    state.previewMaterials = {gold, stone, silver};
+    const auto previewSphereMesh = PrimitiveGenerator::Sphere(32, 20);
+    goldSphere->SetMesh(previewSphereMesh);
+    goldSphere->SetMaterial(gold);
+    goldSphere->GetTransform().SetPosition({-1.42f, -0.02f, 0.0f});
+    goldSphere->GetTransform().SetScale({1.25f, 1.25f, 1.25f});
+    stoneSphere->SetMesh(previewSphereMesh);
+    stoneSphere->SetMaterial(stone);
+    stoneSphere->GetTransform().SetPosition({0.0f, -0.02f, 0.0f});
+    stoneSphere->GetTransform().SetScale({1.25f, 1.25f, 1.25f});
+    metalCube->SetMesh(PrimitiveGenerator::Cube());
+    metalCube->SetMaterial(silver);
+    metalCube->GetTransform().SetPosition({1.42f, -0.02f, 0.0f});
+    metalCube->GetTransform().SetScale({1.15f, 1.15f, 1.15f});
+    floor->SetMesh(PrimitiveGenerator::Plane());
+    floor->SetMaterial(ground);
+    floor->GetTransform().SetPosition({0.0f, -0.81f, 0.0f});
+    floor->GetTransform().SetScale({9.0f, 1.0f, 6.0f});
+
+    auto& lights = scene.Lights();
+    lights.ambientColor = {0.36f, 0.42f, 0.56f};
+    lights.ambientIntensity = 0.16f;
+    lights.environmentColor = {0.86f, 0.91f, 1.0f};
+    lights.environmentIntensity = 0.68f;
+    lights.imageBasedLightingStrength = 0.75f;
+    constexpr std::uint32_t environmentWidth = 64;
+    constexpr std::uint32_t environmentHeight = 32;
+    std::vector<std::uint8_t> environmentPixels(environmentWidth * environmentHeight * 4u);
+    for (std::uint32_t y = 0; y < environmentHeight; ++y) {
+        for (std::uint32_t x = 0; x < environmentWidth; ++x) {
+            const float horizon = static_cast<float>(y) / static_cast<float>(environmentHeight - 1u);
+            const bool brightPanel = x >= 38u && x <= 45u && y >= 12u && y <= 19u;
+            const std::size_t pixel = (static_cast<std::size_t>(y) * environmentWidth + x) * 4u;
+            environmentPixels[pixel + 0u] = brightPanel ? 255u : static_cast<std::uint8_t>(55u + 45u * horizon);
+            environmentPixels[pixel + 1u] = brightPanel ? 238u : static_cast<std::uint8_t>(92u + 52u * horizon);
+            environmentPixels[pixel + 2u] = brightPanel ? 205u : static_cast<std::uint8_t>(152u + 65u * horizon);
+            environmentPixels[pixel + 3u] = 255u;
+        }
+    }
+    lights.environmentTexture = std::make_shared<Texture2D>(
+        environmentWidth, environmentHeight, std::move(environmentPixels), TextureColorSpace::SRGB);
+    lights.AddDirectionalLight({{0.38f, -1.0f, 0.28f}, {1.0f, 0.90f, 0.76f}, 4.0f, true});
+    lights.AddPointLight({{1.6f, 1.3f, 2.1f}, {0.35f, 0.60f, 1.0f}, 32.0f, 8.0f});
+    lights.AddSpotLight({{-2.1f, 2.4f, 2.6f}, {0.36f, -0.66f, -0.70f},
+                         {1.0f, 0.42f, 0.20f}, 15.0f, 8.0f, 17.0f, 29.0f});
 
     state.previewScene = &scene;
-    state.previewCubeId = cube->Id();
-    scene.ActiveCamera().SetVerticalFieldOfViewDegrees(58.0f);
-    scene.ActiveCamera().SetOrbitTarget({0.0f, 0.0f, 0.0f});
-    scene.ActiveCamera().SetOrbitDistance(6.0f);
+    state.previewCubeId = metalCube->Id();
+    state.previewObjectIds = {goldSphere->Id(), stoneSphere->Id(), metalCube->Id()};
+    Camera& perspectiveCamera = scene.ActiveCamera();
+    perspectiveCamera.SetProjection(EnginePreview::EngineCore::Scene::ProjectionType::Perspective);
+    perspectiveCamera.SetVerticalFieldOfViewDegrees(58.0f);
+    perspectiveCamera.SetClippingPlanes(0.1f, 100.0f);
+    perspectiveCamera.SetOrbitTarget({0.0f, -0.16f, 0.0f});
+    perspectiveCamera.SetOrbitDistance(7.4f);
+
+    Camera* const orthographicCamera = scene.AddCamera();
+    if (orthographicCamera == nullptr) {
+        return false;
+    }
+    orthographicCamera->SetProjection(EnginePreview::EngineCore::Scene::ProjectionType::Orthographic);
+    orthographicCamera->SetOrthographicHeight(8.6f);
+    orthographicCamera->SetClippingPlanes(0.1f, 100.0f);
+    orthographicCamera->SetOrbitTarget({0.0f, -0.16f, 0.0f});
+    orthographicCamera->SetOrbitDistance(12.0f);
+
+    state.cameraHomeCount = scene.CameraCount();
+    for (std::size_t index = 0; index < state.cameraHomeCount; ++index) {
+        const Camera* const camera = scene.CameraAt(index);
+        if (camera != nullptr) {
+            state.cameraHomes[index] = camera->CaptureState();
+        }
+    }
     scene.SetUpdateCallback([](Scene& updatedScene, double deltaSeconds, void* context) noexcept {
         auto* const activity = static_cast<ActivityState*>(context);
         if (activity == nullptr) {
             return;
         }
         const float animationDelta = std::clamp(static_cast<float>(deltaSeconds), 0.0f, 0.1f);
-        constexpr float speed = 0.85f;
+        constexpr float speed = 0.52f;
         constexpr float twoPi = 6.28318530717958647692f;
+        activity->animationTimeSeconds = std::remainder(
+            activity->animationTimeSeconds + animationDelta, twoPi);
         activity->cubeRotationRadians = std::remainder(
             activity->cubeRotationRadians + animationDelta * speed, twoPi);
         SceneObject* const animatedCube = updatedScene.Graph().FindObject(activity->previewCubeId);
@@ -137,6 +486,13 @@ bool InitializePreviewScene(ActivityState& state) {
             const auto pitch = EnginePreview::EngineCore::Math::Quaternion::FromAxisAngle(
                 {1.0f, 0.0f, 0.0f}, activity->cubeRotationRadians * 0.63f);
             animatedCube->GetTransform().SetRotation(yaw * pitch);
+        }
+        auto& sceneLights = updatedScene.Lights();
+        if (sceneLights.PointLightCount() > 0) {
+            auto& point = sceneLights.PointLightAt(0);
+            point.position.x = 1.35f + 0.75f * std::sin(activity->animationTimeSeconds);
+            point.position.y = 1.25f + 0.25f * std::sin(activity->animationTimeSeconds * 1.7f);
+            point.position.z = 2.1f + 0.3f * std::cos(activity->animationTimeSeconds);
         }
     }, &state);
     return state.engine.Scenes().ActivateScene(scene.Id());
@@ -149,8 +505,13 @@ void UpdatePreviewCameraAspect(ActivityState& state, const android_app* app) noe
     const std::int32_t width = ANativeWindow_getWidth(app->window);
     const std::int32_t height = ANativeWindow_getHeight(app->window);
     if (width > 0 && height > 0) {
-        state.previewScene->ActiveCamera().SetAspectRatio(
-            static_cast<float>(width) / static_cast<float>(height));
+        const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
+        for (std::size_t index = 0; index < state.previewScene->CameraCount(); ++index) {
+            Camera* const camera = state.previewScene->CameraAt(index);
+            if (camera != nullptr) {
+                camera->SetAspectRatio(aspectRatio);
+            }
+        }
     }
 }
 
@@ -230,18 +591,30 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
     switch (action) {
         case AMOTION_EVENT_ACTION_DOWN: {
             state->cameraTouchController.Reset();
-            if (pointerCount == 0 || !submitAt(0, TouchPhase::Began)) {
+            state->controlPanelPointerId = -1;
+            if (pointerCount == 0) {
+                return 0;
+            }
+            const std::int32_t pointerId = AMotionEvent_getPointerId(event, 0);
+            const float x = AMotionEvent_getX(event, 0);
+            const float y = AMotionEvent_getY(event, 0);
+            if (IsControlPanelPoint(app, x, y)) {
+                state->controlPanelPointerId = pointerId;
+                return 1;
+            }
+            if (!submitAt(0, TouchPhase::Began)) {
                 return 0;
             }
             if (state->previewScene != nullptr) {
-                state->cameraTouchController.PointerDown(
-                    AMotionEvent_getPointerId(event, 0),
-                    {AMotionEvent_getX(event, 0), AMotionEvent_getY(event, 0)});
+                state->cameraTouchController.PointerDown(pointerId, {x, y});
             }
             return 1;
         }
 
         case AMOTION_EVENT_ACTION_POINTER_DOWN: {
+            if (state->controlPanelPointerId >= 0) {
+                return 1;
+            }
             const std::size_t pointerIndex = static_cast<std::size_t>(
                 (rawAction & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
                 AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
@@ -257,14 +630,16 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
         }
 
         case AMOTION_EVENT_ACTION_MOVE: {
+            if (state->controlPanelPointerId >= 0) {
+                return 1;
+            }
             bool handled = false;
             for (std::size_t index = 0; index < pointerCount; ++index) {
                 const std::int32_t pointerId = AMotionEvent_getPointerId(event, index);
                 const EnginePreview::EngineCore::Math::Vector2 position{
                     AMotionEvent_getX(event, index), AMotionEvent_getY(event, index)};
                 if (state->previewScene != nullptr) {
-                    state->cameraTouchController.PointerMove(
-                        state->previewScene->ActiveCamera(), pointerId, position);
+                    state->cameraTouchController.PointerMove(pointerId, position);
                 }
                 if (input.IsTouchDown() && pointerId == input.PrimaryTouch().pointerId) {
                     handled = input.SubmitTouch({TouchPhase::Moved, pointerId, position}) || handled;
@@ -276,6 +651,7 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
         case AMOTION_EVENT_ACTION_UP:
         case AMOTION_EVENT_ACTION_POINTER_UP: {
             if (pointerCount == 0) {
+                state->controlPanelPointerId = -1;
                 state->cameraTouchController.Reset();
                 return 0;
             }
@@ -288,6 +664,15 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
             }
 
             const std::int32_t liftedPointerId = AMotionEvent_getPointerId(event, pointerIndex);
+            if (state->controlPanelPointerId >= 0) {
+                if (liftedPointerId == state->controlPanelPointerId) {
+                    ApplyControlPanelTap(*state, app,
+                                            AMotionEvent_getX(event, pointerIndex),
+                                            AMotionEvent_getY(event, pointerIndex));
+                    state->controlPanelPointerId = -1;
+                }
+                return 1;
+            }
             if (state->previewScene != nullptr) {
                 state->cameraTouchController.PointerUp(liftedPointerId);
             }
@@ -309,6 +694,7 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
         }
 
         case AMOTION_EVENT_ACTION_CANCEL: {
+            state->controlPanelPointerId = -1;
             state->cameraTouchController.Reset();
             if (!input.IsTouchDown()) {
                 return 0;
@@ -339,6 +725,7 @@ void OnAppCommand(android_app* app, std::int32_t command) {
             state->renderer.Shutdown();
             state->engine.GetInput().Reset();
             state->cameraTouchController.Reset();
+            state->controlPanelPointerId = -1;
             state->swapchainRecreatePending = false;
             state->vulkanInitializationPending = false;
             state->fallbackDirty = false;
@@ -361,6 +748,7 @@ void OnAppCommand(android_app* app, std::int32_t command) {
             state->engine.Pause();
             state->engine.GetInput().Reset();
             state->cameraTouchController.Reset();
+            state->controlPanelPointerId = -1;
             state->resumed = false;
             break;
 
@@ -378,6 +766,7 @@ void OnAppCommand(android_app* app, std::int32_t command) {
             state->focused = false;
             state->engine.GetInput().Reset();
             state->cameraTouchController.Reset();
+            state->controlPanelPointerId = -1;
             break;
 
         case APP_CMD_WINDOW_RESIZED:
@@ -409,16 +798,47 @@ void OnAppCommand(android_app* app, std::int32_t command) {
     }
 }
 
-std::string_view BuildOverlayText(const EngineStatistics& statistics,
-                                 bool isTouchDown,
-                                 std::array<char, 96>& buffer) {
+std::string_view BuildOverlayText(const ActivityState& state,
+                                  const EngineStatistics& statistics,
+                                  bool isTouchDown,
+                                  std::array<char, 128>& buffer) {
     const int framesPerSecond = std::clamp(static_cast<int>(statistics.framesPerSecond + 0.5), 0, 999);
-    const double deltaMilliseconds = std::clamp(statistics.deltaSeconds * 1000.0, 0.0, 9999.9);
-    const unsigned long long frameCount = static_cast<unsigned long long>(statistics.frameCount % 1'000'000u);
+    const Material* material = state.selectedMaterialIndex < state.previewMaterials.size()
+        ? state.previewMaterials[state.selectedMaterialIndex].get() : nullptr;
+    const float metallic = material != nullptr ? material->metallic : 0.0f;
+    const float roughness = material != nullptr ? material->roughness : 0.5f;
+    const Camera* camera = state.previewScene != nullptr
+        ? &state.previewScene->ActiveCamera() : nullptr;
+    const char* modeName = "ORBIT";
+    switch (state.cameraTouchController.NavigationMode()) {
+        case CameraNavigationMode::Orbit: modeName = "ORBIT"; break;
+        case CameraNavigationMode::FreeFly: modeName = "FREE"; break;
+        case CameraNavigationMode::FirstPerson: modeName = "FIRST"; break;
+    }
+    const char* projectionName = camera != nullptr &&
+        camera->Projection() == EnginePreview::EngineCore::Scene::ProjectionType::Orthographic
+        ? "ORTHO" : "PERS";
+    const char* zoomName = camera == nullptr ? "DIST" :
+        (camera->Projection() == EnginePreview::EngineCore::Scene::ProjectionType::Orthographic
+            ? "SIZE"
+            : (state.cameraTouchController.NavigationMode() == CameraNavigationMode::Orbit
+                ? "DIST" : "FOV"));
+    const float zoomValue = camera == nullptr ? 0.0f :
+        (std::string_view(zoomName) == "SIZE" ? camera->OrthographicHeight() :
+         std::string_view(zoomName) == "FOV" ? camera->VerticalFieldOfViewDegrees() :
+                                               camera->OrbitDistance());
+    const std::size_t cameraIndex = state.previewScene != nullptr
+        ? state.previewScene->ActiveCameraIndex() + 1u : 1u;
+    const std::size_t cameraCount = state.previewScene != nullptr
+        ? state.previewScene->CameraCount() : 1u;
     const int length = std::snprintf(buffer.data(), buffer.size(),
-                                     "ENGINE READY\nFPS %03d\nDT %05.1fMS\nFRAME %06llu\nTOUCH %s",
-                                     framesPerSecond, deltaMilliseconds, frameCount,
-                                     isTouchDown ? "DOWN" : "IDLE");
+                                     "FPS%03d T%s\nMODE %s\nCAM %zu/%zu %s\n%s %.1f\n"
+                                     "SENS%.1f SPD%.1f\nMAT%zu M%.2f R%.2f",
+                                     framesPerSecond, isTouchDown ? "DOWN" : "IDLE", modeName,
+                                     cameraIndex, cameraCount, projectionName, zoomName, zoomValue,
+                                     state.cameraTouchController.Sensitivity(),
+                                     state.cameraTouchController.MovementSpeed(),
+                                     state.selectedMaterialIndex + 1u, metallic, roughness);
     if (length <= 0) {
         return {};
     }
@@ -487,6 +907,10 @@ void RunAndroidApp(android_app* app) {
         }
 
         state.engine.Update();
+        if (state.previewScene != nullptr) {
+            state.cameraTouchController.Update(state.previewScene->ActiveCamera(),
+                                               state.engine.Statistics().deltaSeconds);
+        }
         UpdatePreviewCameraAspect(state, app);
         if (state.swapchainRecreatePending && state.renderer.IsReady()) {
             state.swapchainRecreatePending = false;
@@ -497,8 +921,9 @@ void RunAndroidApp(android_app* app) {
         }
 
         if (state.renderer.IsReady() && state.previewScene != nullptr) {
-            std::array<char, 96> overlayBuffer{};
-            const std::string_view overlay = BuildOverlayText(state.engine.Statistics(),
+            std::array<char, 128> overlayBuffer{};
+            const std::string_view overlay = BuildOverlayText(state,
+                                                               state.engine.Statistics(),
                                                                state.engine.GetInput().IsTouchDown(),
                                                                overlayBuffer);
             std::string error;
