@@ -3415,7 +3415,12 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
 
     const Vulkan::PreviewOverlayLayout overlayLayout = Vulkan::CalculatePreviewOverlayLayout(
         swapchainExtent_.width, swapchainExtent_.height);
-    const std::uint32_t overlayScale = overlayLayout.scale;
+    const bool gameOverlay = !overlayControls.showCameraPanel;
+    const Vulkan::GameActionLayout gameLayout = Vulkan::CalculateGameActionLayout(
+        swapchainExtent_.width, swapchainExtent_.height);
+    const std::uint32_t overlayScale = gameOverlay ? gameLayout.scale : overlayLayout.scale;
+    const std::uint32_t overlayWidth = gameOverlay ? gameLayout.width
+                                                   : overlayLayout.controlWidth;
     if (!overlayText.empty() && swapchainExtent_.width > kOverlayTextMargin &&
         swapchainExtent_.height > kOverlayTextMargin) {
         const OverlayPushConstants overlayConstants = MakeOverlayPushConstants(
@@ -3427,7 +3432,7 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
         VkRect2D overlayScissor{};
         overlayScissor.offset = {static_cast<std::int32_t>(kOverlayTextMargin),
                                  static_cast<std::int32_t>(kOverlayTextMargin)};
-        overlayScissor.extent.width = std::min(overlayLayout.controlWidth,
+        overlayScissor.extent.width = std::min(overlayWidth,
                                                swapchainExtent_.width - kOverlayTextMargin);
         overlayScissor.extent.height = std::min(overlayConstants.lineCount * 6u * overlayScale,
                                                 swapchainExtent_.height - kOverlayTextMargin);
@@ -3459,6 +3464,52 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
                 vkCmdDraw(commandBuffer, 6, 1, 0, 0);
             }
         };
+        const auto drawGameActionPanel = [&](std::string_view text) {
+            std::array<std::string_view, Vulkan::kGameActionRows> rows{};
+            std::size_t rowCount = 0;
+            std::size_t start = 0;
+            while (rowCount < rows.size()) {
+                const std::size_t end = text.find('\n', start);
+                rows[rowCount++] = text.substr(start,
+                    end == std::string_view::npos ? std::string_view::npos
+                                                  : end - start);
+                if (end == std::string_view::npos) {
+                    break;
+                }
+                start = end + 1u;
+            }
+            for (std::size_t rowIndex = 0; rowIndex < rowCount; ++rowIndex) {
+                if (rows[rowIndex].empty()) {
+                    continue;
+                }
+                const std::uint32_t rowY = gameLayout.y +
+                    static_cast<std::uint32_t>(rowIndex) * gameLayout.rowHeight;
+                std::array<char, 64> padded{};
+                const int labelLength = static_cast<int>(std::min<std::size_t>(
+                    rows[rowIndex].size(),
+                    static_cast<std::size_t>(Vulkan::kOverlayCharactersPerLine)));
+                std::snprintf(padded.data(), padded.size(), "\n%.*s\n", labelLength,
+                              rows[rowIndex].data());
+                const OverlayPushConstants buttonConstants = MakeOverlayPushConstants(
+                    std::string_view(padded.data()), gameLayout.scale,
+                    gameLayout.x, rowY);
+                vkCmdPushConstants(commandBuffer, pipelineLayout_,
+                                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                   0, static_cast<std::uint32_t>(sizeof(buttonConstants)),
+                                   &buttonConstants);
+                VkRect2D buttonScissor{};
+                buttonScissor.offset = {static_cast<std::int32_t>(gameLayout.x),
+                                        static_cast<std::int32_t>(rowY)};
+                buttonScissor.extent.width = std::min(gameLayout.width,
+                    swapchainExtent_.width - gameLayout.x);
+                buttonScissor.extent.height = std::min(gameLayout.rowHeight,
+                    swapchainExtent_.height - rowY);
+                if (buttonScissor.extent.width > 0 && buttonScissor.extent.height > 0) {
+                    vkCmdSetScissor(commandBuffer, 0, 1, &buttonScissor);
+                    vkCmdDraw(commandBuffer, 6, 1, 0, 0);
+                }
+            }
+        };
         constexpr std::string_view defaultCameraControlText =
             "SCENE -/+\nMODE -/+\nCAM -/+ SEL\nZOOM -/+\nSENS -/+ ADJ\nSPD -/+ ADJ\nFOCUS RESET";
         constexpr std::string_view defaultActionPanelText =
@@ -3472,8 +3523,12 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
                              overlayLayout.cameraPanelHeight);
         }
         if (overlayControls.showActionPanel) {
-            drawControlPanel(actionPanelText, overlayLayout.materialPanelY,
-                             overlayLayout.materialPanelHeight);
+            if (gameOverlay) {
+                drawGameActionPanel(actionPanelText);
+            } else {
+                drawControlPanel(actionPanelText, overlayLayout.materialPanelY,
+                                 overlayLayout.materialPanelHeight);
+            }
         }
 
         const auto drawVehicleHint = [&](std::string_view text,

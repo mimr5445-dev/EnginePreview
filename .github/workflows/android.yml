@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   debug-apk:
-    name: Build debug APK
+    name: Build release APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -47,6 +47,7 @@ jobs:
             app/src/main/cpp/Engine/Lighting/Pbr.cpp \
             app/src/main/cpp/Engine/Lighting/SceneLighting.cpp \
             app/src/main/cpp/Platform/Android/WarGame.cpp \
+            app/src/main/cpp/Platform/Android/GameAudio.cpp \
             -o /tmp/engine-core-tests
           /tmp/engine-core-tests
 
@@ -94,13 +95,29 @@ jobs:
             'cmake;3.22.1' \
             'ndk;27.2.12479018'
 
-      - name: Assemble debug APK
-        run: ./gradlew --no-daemon --stacktrace --warning-mode all assembleDebug
+      - name: Assemble optimized release APK
+        id: assemble
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace --warning-mode all assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
 
-      - name: Upload debug APK
+      - name: Surface native and Gradle errors
+        if: failure() && steps.assemble.outcome == 'failure'
+        shell: bash
+        run: |
+          grep -E 'error:|FAILED|CMake Error|ninja: build stopped|What went wrong' "$RUNNER_TEMP/gradle-build.log" | tail -30 | while IFS= read -r line; do
+            escaped=${line//$'\r'/}
+            escaped=${escaped//'%'/'%25'}
+            escaped=${escaped//$'\n'/'%0A'}
+            echo "::error title=Android build::$escaped"
+          done
+          exit 0
+
+      - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
-          name: frontline-command-debug-apk-${{ github.run_number }}
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: frontline-command-release-apk-${{ github.run_number }}
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14

@@ -60,4 +60,33 @@ inline PreviewOverlayLayout CalculatePreviewOverlayLayout(std::uint32_t width,
     return layout;
 }
 
+inline constexpr std::uint32_t kGameActionRows = 5;
+
+struct GameActionLayout final {
+    std::uint32_t scale = 3;
+    std::uint32_t x = kOverlayTextMargin;
+    std::uint32_t y = 0;
+    std::uint32_t width = 0;
+    std::uint32_t rowHeight = 0;
+    std::uint32_t height = 0;
+};
+
+inline GameActionLayout CalculateGameActionLayout(std::uint32_t width,
+                                                  std::uint32_t height) noexcept {
+    GameActionLayout layout{};
+    const std::uint32_t widthScale = width >= 1600u ? 4u : (width >= 360u ? 3u : 2u);
+    const std::uint32_t heightScale = height >= 500u ? 3u : (height >= 340u ? 2u : 1u);
+    layout.scale = std::min(widthScale, heightScale);
+    layout.width = kOverlayCharactersPerLine * 4u * layout.scale;
+    // Three text rows per button make a large opaque touch target while the
+    // middle row carries the readable label.
+    layout.rowHeight = 18u * layout.scale;
+    layout.height = kGameActionRows * layout.rowHeight;
+    layout.x = kOverlayTextMargin;
+    layout.y = height > layout.height + kOverlayTextMargin
+        ? height - layout.height - kOverlayTextMargin
+        : 0u;
+    return layout;
+}
+
 }  // namespace EnginePreview::Graphics::Vulkan

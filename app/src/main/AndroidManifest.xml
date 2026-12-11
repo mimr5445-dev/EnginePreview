@@ -8,7 +8,9 @@
     <application
         android:allowBackup="false"
         android:hasCode="false"
+        android:icon="@drawable/ic_launcher"
         android:label="Frontline Command"
+        android:roundIcon="@drawable/ic_launcher"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
@@ -16,11 +18,11 @@
             android:configChanges="orientation|screenSize|keyboardHidden|density|uiMode"
             android:exported="true"
             android:label="Frontline Command"
-            android:screenOrientation="unspecified"
+            android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.Material.NoActionBar">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="engine_preview" />
+                android:value="frontline_command" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
