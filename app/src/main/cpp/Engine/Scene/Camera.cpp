@@ -8,6 +8,7 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kMinimumOrbitDistance = 0.25f;
+constexpr float kMaximumOrbitDistance = 100.0f;
 constexpr float kMinimumPitch = -1.50f;
 constexpr float kMaximumPitch = 1.50f;
 
@@ -47,7 +48,8 @@ void Camera::SetOrbitTarget(const Math::Vector3& target) noexcept {
 }
 
 bool Camera::SetOrbitDistance(float distance) noexcept {
-    if (!std::isfinite(distance) || distance < kMinimumOrbitDistance) {
+    if (!std::isfinite(distance) || distance < kMinimumOrbitDistance ||
+        distance > kMaximumOrbitDistance) {
         return false;
     }
     orbitDistance_ = distance;
@@ -62,6 +64,15 @@ void Camera::Orbit(float yawRadians, float pitchRadians) noexcept {
     yawRadians_ = std::remainder(yawRadians_ + yawRadians, 2.0f * kPi);
     pitchRadians_ = std::clamp(pitchRadians_ + pitchRadians, kMinimumPitch, kMaximumPitch);
     UpdateOrbitTransform();
+}
+
+void Camera::Zoom(float distanceDelta) noexcept {
+    if (!std::isfinite(distanceDelta)) {
+        return;
+    }
+    const float distance = std::clamp(orbitDistance_ + distanceDelta,
+                                      kMinimumOrbitDistance, kMaximumOrbitDistance);
+    SetOrbitDistance(distance);
 }
 
 Math::Matrix4 Camera::ViewMatrix() const noexcept {

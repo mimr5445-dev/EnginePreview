@@ -6,9 +6,11 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "Core/RenderSettings.h"
+#include "Engine/Geometry/Mesh.h"
 #include "Engine/Scene/Scene.h"
 
 namespace EnginePreview::Graphics {
@@ -41,28 +43,58 @@ public:
     void SetBackgroundColor(const Core::Color& color) noexcept;
 
 private:
+    struct GpuMesh final {
+        EnginePreview::EngineCore::Geometry::MeshPtr source;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkDeviceSize indexOffset = 0;
+        std::uint32_t indexCount = 0;
+    };
+
+    struct MeshUploadContext final {
+        VulkanRenderer* renderer = nullptr;
+        std::string* error = nullptr;
+        bool success = true;
+    };
+
+    struct MeshDrawContext final {
+        VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+        VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+        EnginePreview::EngineCore::Math::Matrix4 viewProjection{};
+        const std::unordered_map<EnginePreview::EngineCore::Geometry::MeshId, GpuMesh>*
+            gpuMeshes = nullptr;
+        EnginePreview::EngineCore::Geometry::MeshId lastBoundMesh = 0;
+    };
+
     bool CreateInstance(std::string& error);
     bool CreateSurface(std::string& error);
     bool SelectPhysicalDevice(std::string& error);
     bool CreateLogicalDevice(std::string& error);
     bool CreateCommandPool(std::string& error);
-    bool CreateCubeMesh(std::string& error);
     bool CreateSwapchainResources(std::string& error);
     bool CreateDepthResources(std::string& error);
     bool CreateRenderPass(std::string& error);
     bool CreateGraphicsPipeline(std::string& error);
-    bool CreateCubePipeline(std::string& error);
+    bool CreateMeshPipeline(std::string& error);
     bool CreateFramebuffers(std::string& error);
     bool CreateCommandBuffers(std::string& error);
     bool CreateSyncObjects(std::string& error);
+    bool EnsureSceneMeshes(const EnginePreview::EngineCore::Scene::Scene& scene,
+                           std::string& error);
+    bool UploadMesh(const EnginePreview::EngineCore::Geometry::MeshPtr& mesh,
+                    std::string& error);
     bool RecordCommandBuffer(VkCommandBuffer commandBuffer,
                              std::uint32_t imageIndex,
                              const EnginePreview::EngineCore::Scene::Scene& scene,
                              std::string_view overlayText,
                              std::string& error);
+    static void EnsureMeshUploaded(const EnginePreview::EngineCore::Scene::SceneObject& object,
+                                   void* context) noexcept;
+    static void DrawSceneMesh(const EnginePreview::EngineCore::Scene::SceneObject& object,
+                              void* context) noexcept;
 
     void DestroySyncObjects() noexcept;
-    void DestroyCubeMesh() noexcept;
+    void DestroyMeshCache() noexcept;
     void DestroyDepthResources() noexcept;
     void DestroySwapchainResources() noexcept;
     bool SetVulkanError(VkResult result, const char* operation, std::string& error) const;
@@ -92,10 +124,9 @@ private:
     VkRenderPass renderPass_ = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline graphicsPipeline_ = VK_NULL_HANDLE;
-    VkPipelineLayout cubePipelineLayout_ = VK_NULL_HANDLE;
-    VkPipeline cubePipeline_ = VK_NULL_HANDLE;
-    VkBuffer cubeVertexBuffer_ = VK_NULL_HANDLE;
-    VkDeviceMemory cubeVertexMemory_ = VK_NULL_HANDLE;
+    VkPipelineLayout meshPipelineLayout_ = VK_NULL_HANDLE;
+    VkPipeline meshPipeline_ = VK_NULL_HANDLE;
+    std::unordered_map<EnginePreview::EngineCore::Geometry::MeshId, GpuMesh> gpuMeshes_;
     std::vector<VkFramebuffer> framebuffers_;
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> commandBuffers_;

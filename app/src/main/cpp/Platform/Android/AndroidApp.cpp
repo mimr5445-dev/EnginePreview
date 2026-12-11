@@ -4,6 +4,8 @@
 #include "Core/RenderSettings.h"
 #include "Engine/Core/Engine.h"
 #include "Engine/Core/Logger/Logger.h"
+#include "Engine/Geometry/PrimitiveGenerator.h"
+#include "Engine/Scene/CameraTouchController.h"
 #include "Engine/Scene/Scene.h"
 #include "Graphics/Vulkan/VulkanRenderer.h"
 #include "Platform/Android/FallbackScreen.h"
@@ -36,13 +38,13 @@ using EnginePreview::EngineCore::Logging::LogLevel;
 using EnginePreview::EngineCore::Logging::Logger;
 using EnginePreview::EngineCore::Scene::Scene;
 using EnginePreview::EngineCore::Scene::SceneObject;
-using EnginePreview::EngineCore::Scene::ScenePrimitive;
 
 struct ActivityState {
     Engine engine{};
     Scene* previewScene = nullptr;
     EnginePreview::EngineCore::Scene::SceneObjectId previewCubeId = 0;
     float cubeRotationRadians = 0.0f;
+    EnginePreview::EngineCore::Scene::CameraTouchController cameraTouchController{};
     Core::RenderSettings renderSettings{};
     Graphics::VulkanRenderer renderer{renderSettings};
     bool resumed = false;
@@ -90,23 +92,34 @@ void SetFallback(ActivityState& state, const char* headline, const char* detail)
 }
 
 bool InitializePreviewScene(ActivityState& state) {
+    using EnginePreview::EngineCore::Geometry::Material;
+    using EnginePreview::EngineCore::Geometry::PrimitiveGenerator;
+
     Scene& scene = state.engine.Scenes().CreateScene("Engine Preview Scene");
     SceneObject* const root = scene.Graph().AddObject("Scene Root");
     if (root == nullptr) {
         return false;
     }
     SceneObject* const cube = scene.Graph().AddObject("Rotating Cube", root);
-    if (cube == nullptr) {
+    SceneObject* const sphere = scene.Graph().AddObject("Preview Sphere", root);
+    if (cube == nullptr || sphere == nullptr) {
         return false;
     }
-    cube->SetPrimitive(ScenePrimitive::Cube);
-    cube->GetTransform().SetScale({1.35f, 1.35f, 1.35f});
+
+    cube->SetMesh(PrimitiveGenerator::Cube());
+    cube->SetMaterial(Material({0.95f, 0.27f, 0.16f}));
+    cube->GetTransform().SetPosition({-0.72f, 0.0f, 0.0f});
+    cube->GetTransform().SetScale({1.05f, 1.05f, 1.05f});
+    sphere->SetMesh(PrimitiveGenerator::Sphere());
+    sphere->SetMaterial(Material({0.14f, 0.55f, 0.95f}));
+    sphere->GetTransform().SetPosition({0.72f, 0.0f, 0.0f});
+    sphere->GetTransform().SetScale({1.05f, 1.05f, 1.05f});
 
     state.previewScene = &scene;
     state.previewCubeId = cube->Id();
-    scene.ActiveCamera().SetVerticalFieldOfViewDegrees(52.0f);
+    scene.ActiveCamera().SetVerticalFieldOfViewDegrees(58.0f);
     scene.ActiveCamera().SetOrbitTarget({0.0f, 0.0f, 0.0f});
-    scene.ActiveCamera().SetOrbitDistance(4.2f);
+    scene.ActiveCamera().SetOrbitDistance(6.0f);
     scene.SetUpdateCallback([](Scene& updatedScene, double deltaSeconds, void* context) noexcept {
         auto* const activity = static_cast<ActivityState*>(context);
         if (activity == nullptr) {
@@ -205,64 +218,101 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
         return input.SubmitTouch(touch);
     };
 
+    const auto pointerIndexForId = [event](std::int32_t pointerId) {
+        for (std::size_t index = 0; index < AMotionEvent_getPointerCount(event); ++index) {
+            if (AMotionEvent_getPointerId(event, index) == pointerId) {
+                return index;
+            }
+        }
+        return AMotionEvent_getPointerCount(event);
+    };
+
     switch (action) {
-        case AMOTION_EVENT_ACTION_DOWN:
-            return pointerCount > 0 && submitAt(0, TouchPhase::Began) ? 1 : 0;
+        case AMOTION_EVENT_ACTION_DOWN: {
+            state->cameraTouchController.Reset();
+            if (pointerCount == 0 || !submitAt(0, TouchPhase::Began)) {
+                return 0;
+            }
+            if (state->previewScene != nullptr) {
+                state->cameraTouchController.PointerDown(
+                    AMotionEvent_getPointerId(event, 0),
+                    {AMotionEvent_getX(event, 0), AMotionEvent_getY(event, 0)});
+            }
+            return 1;
+        }
 
         case AMOTION_EVENT_ACTION_POINTER_DOWN: {
-            if (input.IsTouchDown() || pointerCount == 0) {
-                return input.IsTouchDown() ? 1 : 0;
-            }
             const std::size_t pointerIndex = static_cast<std::size_t>(
                 (rawAction & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
                 AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
-            return submitAt(pointerIndex, TouchPhase::Began) ? 1 : 0;
+            if (pointerIndex >= pointerCount) {
+                return 0;
+            }
+            if (state->previewScene != nullptr) {
+                state->cameraTouchController.PointerDown(
+                    AMotionEvent_getPointerId(event, pointerIndex),
+                    {AMotionEvent_getX(event, pointerIndex), AMotionEvent_getY(event, pointerIndex)});
+            }
+            return 1;
         }
 
         case AMOTION_EVENT_ACTION_MOVE: {
-            if (!input.IsTouchDown()) {
-                return 0;
-            }
+            bool handled = false;
             for (std::size_t index = 0; index < pointerCount; ++index) {
-                if (AMotionEvent_getPointerId(event, index) != input.PrimaryTouch().pointerId) {
-                    continue;
-                }
-                const auto previousPosition = input.PrimaryTouch().position;
-                const EnginePreview::EngineCore::Math::Vector2 nextPosition{
+                const std::int32_t pointerId = AMotionEvent_getPointerId(event, index);
+                const EnginePreview::EngineCore::Math::Vector2 position{
                     AMotionEvent_getX(event, index), AMotionEvent_getY(event, index)};
-                if (!input.SubmitTouch({TouchPhase::Moved,
-                                        AMotionEvent_getPointerId(event, index),
-                                        nextPosition})) {
-                    return 0;
-                }
                 if (state->previewScene != nullptr) {
-                    constexpr float radiansPerPixel = 0.006f;
-                    state->previewScene->ActiveCamera().Orbit(
-                        (previousPosition.x - nextPosition.x) * radiansPerPixel,
-                        (previousPosition.y - nextPosition.y) * radiansPerPixel);
+                    state->cameraTouchController.PointerMove(
+                        state->previewScene->ActiveCamera(), pointerId, position);
                 }
-                return 1;
+                if (input.IsTouchDown() && pointerId == input.PrimaryTouch().pointerId) {
+                    handled = input.SubmitTouch({TouchPhase::Moved, pointerId, position}) || handled;
+                }
             }
-            return 0;
+            return handled || (state->cameraTouchController.IsActive() && pointerCount > 0) ? 1 : 0;
         }
 
         case AMOTION_EVENT_ACTION_UP:
         case AMOTION_EVENT_ACTION_POINTER_UP: {
-            if (!input.IsTouchDown() || pointerCount == 0) {
+            if (pointerCount == 0) {
+                state->cameraTouchController.Reset();
                 return 0;
             }
             const std::size_t pointerIndex = action == AMOTION_EVENT_ACTION_POINTER_UP
                 ? static_cast<std::size_t>((rawAction & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
                                            AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT)
                 : 0;
-            if (pointerIndex >= pointerCount ||
-                AMotionEvent_getPointerId(event, pointerIndex) != input.PrimaryTouch().pointerId) {
+            if (pointerIndex >= pointerCount) {
                 return 0;
             }
-            return submitAt(pointerIndex, TouchPhase::Ended) ? 1 : 0;
+
+            const std::int32_t liftedPointerId = AMotionEvent_getPointerId(event, pointerIndex);
+            if (state->previewScene != nullptr) {
+                state->cameraTouchController.PointerUp(liftedPointerId);
+            }
+            if (input.IsTouchDown() && liftedPointerId == input.PrimaryTouch().pointerId) {
+                submitAt(pointerIndex, TouchPhase::Ended);
+                if (action == AMOTION_EVENT_ACTION_POINTER_UP && pointerCount > 1) {
+                    std::size_t replacementIndex = state->cameraTouchController.IsActive()
+                        ? pointerIndexForId(state->cameraTouchController.PrimaryPointerId())
+                        : pointerCount;
+                    if (replacementIndex >= pointerCount || replacementIndex == pointerIndex) {
+                        replacementIndex = pointerIndex == 0 ? 1 : 0;
+                    }
+                    if (replacementIndex < pointerCount && replacementIndex != pointerIndex) {
+                        submitAt(replacementIndex, TouchPhase::Began);
+                    }
+                }
+            }
+            return 1;
         }
 
         case AMOTION_EVENT_ACTION_CANCEL: {
+            state->cameraTouchController.Reset();
+            if (!input.IsTouchDown()) {
+                return 0;
+            }
             const auto& touch = input.PrimaryTouch();
             return input.SubmitTouch({TouchPhase::Cancelled, touch.pointerId, touch.position}) ? 1 : 0;
         }
@@ -288,6 +338,7 @@ void OnAppCommand(android_app* app, std::int32_t command) {
             EP_LOG_INFO("NativeActivity window is being destroyed.");
             state->renderer.Shutdown();
             state->engine.GetInput().Reset();
+            state->cameraTouchController.Reset();
             state->swapchainRecreatePending = false;
             state->vulkanInitializationPending = false;
             state->fallbackDirty = false;
@@ -309,6 +360,7 @@ void OnAppCommand(android_app* app, std::int32_t command) {
         case APP_CMD_PAUSE:
             state->engine.Pause();
             state->engine.GetInput().Reset();
+            state->cameraTouchController.Reset();
             state->resumed = false;
             break;
 
@@ -325,6 +377,7 @@ void OnAppCommand(android_app* app, std::int32_t command) {
         case APP_CMD_LOST_FOCUS:
             state->focused = false;
             state->engine.GetInput().Reset();
+            state->cameraTouchController.Reset();
             break;
 
         case APP_CMD_WINDOW_RESIZED:

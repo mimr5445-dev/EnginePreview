@@ -29,6 +29,7 @@ public:
     void SetOrbitTarget(const Math::Vector3& target) noexcept;
     bool SetOrbitDistance(float distance) noexcept;
     void Orbit(float yawRadians, float pitchRadians) noexcept;
+    void Zoom(float distanceDelta) noexcept;
 
     Math::Matrix4 ViewMatrix() const noexcept;
     Math::Matrix4 ProjectionMatrix() const noexcept;
