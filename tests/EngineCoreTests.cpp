@@ -19,6 +19,9 @@
 #include "Engine/Vehicle/Vehicle.h"
 #include "Engine/Vehicle/VehicleFollowCamera.h"
 #include "Engine/Vehicle/VehicleTouchController.h"
+#include "Engine/VFX/ParticleSystem.h"
+#include "Engine/VFX/ParticleTexture.h"
+#include "Engine/VFX/VfxManager.h"
 #include "Core/Log.h"
 #include "Graphics/Vulkan/OverlayLayout.h"
 
@@ -29,6 +32,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -846,6 +850,384 @@ void TestVehicleSubsystem() {
     assert((followCamera.OrbitTarget() - frozenTarget).Length() < 1.0e-5f);
 }
 
+void TestParticleSystemAndVfx() {
+    using namespace EnginePreview::EngineCore;
+    using namespace EnginePreview::EngineCore::VFX;
+
+    // Fixed-capacity slot reuse is the foundation for allocation-free runtime
+    // particle recycling.
+    ParticlePool pool;
+    pool.Reserve(4);
+    assert(pool.Capacity() == 4u);
+    std::array<std::uint32_t, 4> slots{};
+    for (std::size_t index = 0; index < slots.size(); ++index) {
+        slots[index] = pool.Allocate();
+        assert(slots[index] < pool.Capacity());
+        assert(pool.IsAlive(slots[index]));
+    }
+    for (std::size_t left = 0; left < slots.size(); ++left) {
+        for (std::size_t right = left + 1u; right < slots.size(); ++right) {
+            assert(slots[left] != slots[right]);
+        }
+    }
+    assert(pool.Allocate() == std::numeric_limits<std::uint32_t>::max());
+    assert(pool.Release(slots[1]));
+    assert(!pool.IsAlive(slots[1]));
+    assert(pool.Allocate() == slots[1]);
+    assert(pool.RecycledCount() == 1u);
+    assert(pool.ReuseCount() >= 1u);
+    pool.Reserve(8);
+    assert(pool.Capacity() == 8u);
+    assert(pool.AliveCount() == 4u);
+    pool.Clear();
+    assert(pool.AliveCount() == 0u);
+
+    // Emitter configuration, directional motion, gravity/wind, size and alpha
+    // interpolation, and explicit stop/clear behavior.
+    ParticleSystem emitter;
+    emitter.Reserve(64);
+    ParticleEmitterConfig emitterConfig{};
+    emitterConfig.capacity = 16;
+    emitterConfig.emissionRate = 0.0f;
+    emitterConfig.duration = 0.20f;
+    emitterConfig.loop = false;
+    emitterConfig.shape = EmitterShape::Point;
+    emitterConfig.direction = {0.0f, 1.0f, 0.0f};
+    emitterConfig.spreadRadians = 0.0f;
+    emitterConfig.lifetime = {0.5f, 0.5f};
+    emitterConfig.speed = {2.0f, 2.0f};
+    emitterConfig.size = {0.4f, 0.4f};
+    emitterConfig.endSizeScale = 2.0f;
+    emitterConfig.startColor = {1.0f, 0.5f, 0.25f};
+    emitterConfig.endColor = {0.0f, 0.25f, 0.5f};
+    emitterConfig.startAlpha = 1.0f;
+    emitterConfig.endAlpha = 0.0f;
+    emitterConfig.gravity = {0.0f, -2.0f, 0.0f};
+    emitterConfig.wind = {1.0f, 0.0f, 0.0f};
+    emitterConfig.drag = 0.0f;
+    emitterConfig.turbulence = 0.0f;
+    emitterConfig.texture = ParticleTexture::SoftCircle;
+    emitter.Configure(emitterConfig);
+    emitter.SetTransform({1.0f, 2.0f, 3.0f});
+    emitter.EmitBurst(1);
+    assert(emitter.AliveCount() == 1u);
+    assert(emitter.Pool().IsAlive(0u));
+    const float dt = 1.0f / 60.0f;
+    emitter.Update(dt);
+    const Particle& particle = emitter.Pool().At(0u);
+    assert(NearlyEqual(particle.velocity.x, 1.0f * dt));
+    assert(NearlyEqual(particle.velocity.y, 2.0f - 2.0f * dt));
+    assert(NearlyEqual(particle.position.x, 1.0f + dt * dt));
+    assert(NearlyEqual(particle.position.y, 2.0f + (2.0f - 2.0f * dt) * dt));
+    assert(NearlyEqual(particle.position.z, 3.0f));
+    std::array<ParticleInstance, 4> instances{};
+    assert(emitter.AppendInstances(instances, {1.0f, 0.0f, 0.0f},
+                                   {0.0f, 1.0f, 0.0f}) == 1u);
+    assert(NearlyEqual(instances[0].positionSize[3], 0.4f + 0.4f * (dt / 0.5f)));
+    assert(instances[0].colorAlpha[3] <= 1.0f && instances[0].colorAlpha[3] > 0.0f);
+    assert(NearlyEqual(instances[0].rotationTexture[1],
+                       static_cast<float>(ParticleTexture::SoftCircle)));
+    for (int frame = 0; frame < 40; ++frame) {
+        emitter.Update(dt);
+    }
+    assert(emitter.AliveCount() == 0u);
+    assert(emitter.IsFinished());
+    emitter.EmitBurst(2);
+    emitter.Stop(true);
+    assert(emitter.AliveCount() == 0u);
+    assert(!emitter.IsPlaying());
+
+    // A burst requested during the start-delay window waits for the same
+    // simulation tick that opens emission instead of appearing immediately.
+    ParticleSystem delayedBurst;
+    delayedBurst.Reserve(4);
+    ParticleEmitterConfig delayedConfig = emitterConfig;
+    delayedConfig.capacity = 4;
+    delayedConfig.startDelay = 0.10f;
+    delayedConfig.duration = 0.20f;
+    delayedConfig.loop = false;
+    delayedConfig.simulation = ParticleSimulationMode::Cpu;
+    delayedBurst.Configure(delayedConfig);
+    delayedBurst.SetTransform({0.0f, 0.0f, 0.0f});
+    delayedBurst.EmitBurst(1);
+    assert(delayedBurst.AliveCount() == 0u);
+    for (int frame = 0; frame < 3; ++frame) {
+        delayedBurst.Update(dt);
+    }
+    assert(delayedBurst.AliveCount() == 0u);
+    for (int frame = 0; frame < 6; ++frame) {
+        delayedBurst.Update(dt);
+    }
+    assert(delayedBurst.AliveCount() == 1u);
+
+    // Procedural atlas is deterministic, bounded, and has real soft-particle
+    // coverage instead of being a flat placeholder.
+    const Geometry::TexturePtr atlas = ParticleTextureAtlas::Create();
+    assert(atlas != nullptr);
+    assert(atlas->Width() == ParticleTextureAtlas::kWidth);
+    assert(atlas->Height() == ParticleTextureAtlas::kHeight);
+    assert(atlas->Pixels().size() ==
+           static_cast<std::size_t>(atlas->Width()) * atlas->Height() * 4u);
+    const auto texel = [atlas](std::uint32_t x, std::uint32_t y) {
+        return atlas->Pixels()[(static_cast<std::size_t>(y) * atlas->Width() + x) * 4u + 3u];
+    };
+    assert(texel(ParticleTextureAtlas::kTileSize / 2u,
+                 ParticleTextureAtlas::kTileSize / 2u) > 200u);
+    assert(texel(0u, 0u) == 0u);
+    bool hasSoftAlpha = false;
+    for (const std::uint8_t alpha : atlas->Pixels()) {
+        hasSoftAlpha = hasSoftAlpha || (alpha > 0u && alpha < 255u);
+    }
+    assert(hasSoftAlpha);
+
+    VfxQualityProfile profile{};
+    profile.maxTotalParticles = 2048;
+    profile.maxActiveEffects = 16;
+    profile.perEffectCapacity = 512;
+    profile.emissionScale = 1.0f;
+    profile.gpuSimulation = false;
+    VfxManager vfx;
+    assert(vfx.Initialize(profile));
+    for (std::uint8_t type = 0;
+         type < static_cast<std::uint8_t>(VfxEffectType::Count); ++type) {
+        const ParticleEmitterConfig preset =
+            vfx.PresetConfig(static_cast<VfxEffectType>(type));
+        assert(preset.capacity > 0u && preset.capacity <= 4096u);
+        assert(preset.lifetime.max >= preset.lifetime.min);
+        assert(preset.size.max >= preset.size.min);
+        assert(preset.emissionRate >= 0.0f);
+        assert(static_cast<std::uint8_t>(preset.texture) <
+               static_cast<std::uint8_t>(ParticleTexture::Count));
+    }
+
+    Scene::SceneGraph graph;
+    Scene::SceneObject* const anchor = graph.AddObject("VFX Anchor");
+    assert(anchor != nullptr);
+    anchor->GetTransform().SetPosition({0.0f, 0.0f, 0.0f});
+    graph.UpdateWorldTransforms();
+    VfxView view{};
+    view.cameraPosition = {0.0f, 2.0f, 8.0f};
+
+    VfxSpawnDesc attached{};
+    attached.type = VfxEffectType::Fire;
+    attached.attachTo = anchor->Id();
+    attached.localOffset = {0.0f, 1.0f, 0.0f};
+    attached.duration = 0.4f;
+    attached.loop = 0;
+    const VfxEffectId fire = vfx.Spawn(attached);
+    assert(fire != 0u);
+    vfx.Update(dt, &graph, view);
+    assert(NearlyEqual(vfx.EffectPosition(fire).y, 1.0f));
+    anchor->GetTransform().SetPosition({1.0f, 0.0f, 0.0f});
+    graph.UpdateWorldTransforms();
+    vfx.Update(dt, &graph, view);
+    assert(NearlyEqual(vfx.EffectPosition(fire).x, 1.0f));
+    assert(vfx.EffectAliveCount(fire) > 0u);
+    const VfxFrame& attachedFrame = vfx.BuildFrame();
+    assert(!attachedFrame.batches.empty());
+    assert(!attachedFrame.instances.empty());
+    assert(attachedFrame.deltaSeconds > 0.0f);
+    assert(vfx.Stop(fire, false));
+    assert(vfx.IsActive(fire));
+    for (int frame = 0; frame < 90; ++frame) {
+        vfx.Update(dt, &graph, view);
+    }
+    assert(!vfx.IsActive(fire));
+
+    VfxSpawnDesc looping{};
+    looping.type = VfxEffectType::Sparks;
+    looping.duration = 0.15f;
+    looping.loop = 1;
+    const VfxEffectId loopId = vfx.Spawn(looping);
+    assert(loopId != 0u);
+    for (int frame = 0; frame < 45; ++frame) {
+        vfx.Update(dt, &graph, view);
+    }
+    assert(vfx.IsActive(loopId));
+    assert(vfx.IsPlaying(loopId));
+    assert(vfx.EffectAliveCount(loopId) > 0u);
+    assert(vfx.Stop(loopId, true));
+    assert(!vfx.IsActive(loopId));
+
+    VfxSpawnDesc oneShot{};
+    oneShot.type = VfxEffectType::Flash;
+    oneShot.duration = 0.38f;
+    oneShot.loop = 0;
+    const VfxEffectId flash = vfx.Spawn(oneShot);
+    assert(flash != 0u);
+    for (int frame = 0; frame < 45; ++frame) {
+        vfx.Update(dt, &graph, view);
+    }
+    assert(!vfx.IsActive(flash));
+
+    // Distance LOD and far culling feed render-batch creation.
+    const VfxEffectId lodEffect = vfx.Spawn(VfxSpawnDesc{});
+    assert(lodEffect != 0u);
+    vfx.Update(dt, &graph, view);
+    assert(vfx.EffectLod(lodEffect) == 0);
+    VfxView farView = view;
+    farView.cameraPosition = {0.0f, 2.0f, 200.0f};
+    vfx.Update(dt, &graph, farView);
+    assert(vfx.EffectLod(lodEffect) == 3);
+    assert(vfx.Metrics().culledEffects >= 1u);
+    assert(vfx.BuildFrame().batches.empty());
+    assert(vfx.Stop(lodEffect, true));
+
+    // Effect-slot reuse is separate from particle-slot reuse.
+    const std::uint64_t reusedBefore = vfx.Metrics().reusedEffectSlots;
+    for (int index = 0; index < 8; ++index) {
+        VfxSpawnDesc transient{};
+        transient.type = VfxEffectType::Dust;
+        const VfxEffectId id = vfx.Spawn(transient);
+        assert(id != 0u);
+        assert(vfx.Stop(id, true));
+    }
+    vfx.Update(dt, &graph, view);
+    assert(vfx.Metrics().reusedEffectSlots > reusedBefore);
+
+    // A cinematic explosion is a true sequence: flash/shockwave start on the
+    // same update, later smoke stages join deterministically, a dynamic light
+    // is exposed, and stopping the group stops every child.
+    VfxManager explosionVfx;
+    assert(explosionVfx.Initialize(profile));
+    const VfxEffectId explosion = explosionVfx.SpawnExplosion({0.0f, 0.5f, 0.0f});
+    assert(explosion != 0u);
+    assert(explosionVfx.ActiveSequenceCount() == 1u);
+    explosionVfx.Update(dt, &graph, view);
+    assert(explosionVfx.ActiveEffectCount() >= 2u);
+    assert(!explosionVfx.BuildFrame().lights.empty());
+    for (int frame = 0; frame < 40; ++frame) {
+        explosionVfx.Update(dt, &graph, view);
+    }
+    assert(explosionVfx.ActiveEffectCount() >= 6u);
+    assert(explosionVfx.Stop(explosion, true));
+    assert(explosionVfx.ActiveEffectCount() == 0u);
+    assert(explosionVfx.ActiveSequenceCount() == 0u);
+
+    VfxSpawnDesc delayed{};
+    delayed.type = VfxEffectType::Explosion;
+    delayed.position = {1.0f, 0.0f, 0.0f};
+    delayed.rotation = Math::Quaternion::FromAxisAngle({0.0f, 1.0f, 0.0f}, 0.5f);
+    delayed.startDelay = 0.15f;
+    const VfxEffectId delayedExplosion = explosionVfx.Spawn(delayed);
+    assert(delayedExplosion != 0u);
+    explosionVfx.Update(dt, &graph, view);
+    assert(explosionVfx.ActiveEffectCount() == 0u);
+    for (int frame = 0; frame < 12; ++frame) {
+        explosionVfx.Update(dt, &graph, view);
+    }
+    assert(explosionVfx.ActiveEffectCount() >= 2u);
+    explosionVfx.StopAll(true);
+    assert(explosionVfx.ActiveEffectCount() == 0u);
+    assert(explosionVfx.ActiveSequenceCount() == 0u);
+
+    // A looping child outlives the finite sequence timeline; the group stays
+    // alive so stop/pause/attach operations still control that child.
+    VfxManager loopingSequenceVfx;
+    assert(loopingSequenceVfx.Initialize(profile));
+    VfxSequenceStep loopingStep{};
+    loopingStep.type = VfxEffectType::Fire;
+    loopingStep.duration = 0.10f;
+    loopingStep.loop = 1;
+    VfxSequenceDesc loopingSequence{};
+    loopingSequence.steps = std::span<const VfxSequenceStep>(&loopingStep, 1u);
+    const VfxEffectId loopingSequenceId = loopingSequenceVfx.SpawnSequence(loopingSequence);
+    assert(loopingSequenceId != 0u);
+    for (int frame = 0; frame < 120; ++frame) {
+        loopingSequenceVfx.Update(dt, &graph, view);
+        loopingSequenceVfx.BuildFrame();
+    }
+    assert(loopingSequenceVfx.ActiveSequenceCount() == 1u);
+    assert(loopingSequenceVfx.IsPlaying(loopingSequenceId));
+    assert(loopingSequenceVfx.Stop(loopingSequenceId, true));
+    assert(loopingSequenceVfx.ActiveSequenceCount() == 0u);
+    assert(loopingSequenceVfx.ActiveEffectCount() == 0u);
+
+    // The GPU-facing frame exposes the same simulation parameters used by
+    // the CPU path, including a non-zero frame delta for compute integration.
+    VfxQualityProfile gpuProfile = profile;
+    gpuProfile.gpuSimulation = true;
+    VfxManager gpuVfx;
+    assert(gpuVfx.Initialize(gpuProfile));
+    VfxSpawnDesc gpuDesc{};
+    gpuDesc.type = VfxEffectType::Fire;
+    const VfxEffectId gpuFire = gpuVfx.Spawn(gpuDesc);
+    assert(gpuFire != 0u);
+    gpuVfx.Update(dt, &graph, view);
+    const VfxFrame& gpuFrame = gpuVfx.BuildFrame();
+    assert(!gpuFrame.gpuEffects.empty());
+    assert(gpuFrame.gpuEffects.front().effectId == gpuFire);
+    assert(NearlyEqual(gpuFrame.gpuEffects.front().simulation.step[0], dt));
+    assert(gpuFrame.gpuEffects.front().simulation.step[2] > 0.0f);
+    assert(gpuFrame.gpuEffects.front().reset);
+    assert(gpuFrame.gpuSpawns.size() > 0u);
+    assert(gpuFrame.gpuEffects.front().aliveCount > 0u);
+    assert(gpuVfx.SetPaused(gpuFire, true));
+    gpuVfx.Update(dt, &graph, view);
+    const VfxFrame& pausedGpuFrame = gpuVfx.BuildFrame();
+    assert(!pausedGpuFrame.gpuEffects.empty());
+    assert(pausedGpuFrame.gpuEffects.front().visible);
+    assert(pausedGpuFrame.gpuEffects.front().simulation.step[0] == 0.0f);
+    gpuVfx.StopAll(true);
+
+    // Pausing a sequence freezes both the clock and already spawned children.
+    VfxManager pausedVfx;
+    assert(pausedVfx.Initialize(profile));
+    const VfxEffectId pausedExplosion = pausedVfx.SpawnExplosion({0.0f, 0.0f, 0.0f});
+    assert(pausedExplosion != 0u);
+    for (int frame = 0; frame < 15; ++frame) {
+        pausedVfx.Update(dt, &graph, view);
+    }
+    const std::size_t pausedEffects = pausedVfx.ActiveEffectCount();
+    assert(pausedEffects >= 2u);
+    const std::size_t instancesBeforePause = pausedVfx.BuildFrame().instances.size();
+    assert(instancesBeforePause > 0u);
+    assert(pausedVfx.SetPaused(pausedExplosion, true));
+    pausedVfx.Update(dt, &graph, view);
+    assert(pausedVfx.ActiveEffectCount() == pausedEffects);
+    assert(pausedVfx.BuildFrame().instances.size() == instancesBeforePause);
+    for (int frame = 0; frame < 30; ++frame) {
+        pausedVfx.Update(dt, &graph, view);
+    }
+    assert(pausedVfx.ActiveEffectCount() == pausedEffects);
+    assert(pausedVfx.SetPaused(pausedExplosion, false));
+    pausedVfx.Update(dt, &graph, view);
+    assert(pausedVfx.ActiveEffectCount() >= pausedEffects);
+    pausedVfx.StopAll(true);
+
+    // Bounded budgets are exercised with thousands of live CPU particles.
+    VfxQualityProfile stressProfile{};
+    stressProfile.maxTotalParticles = 4096;
+    stressProfile.maxActiveEffects = 24;
+    stressProfile.perEffectCapacity = 1024;
+    stressProfile.emissionScale = 1.0f;
+    stressProfile.gpuSimulation = false;
+    VfxManager stress;
+    assert(stress.Initialize(stressProfile));
+    for (int index = 0; index < 20; ++index) {
+        VfxSpawnDesc desc{};
+        desc.type = static_cast<VfxEffectType>(index % 5);
+        desc.position = {static_cast<float>(index % 5) * 1.5f, 0.0f,
+                         static_cast<float>(index / 5) * 1.5f};
+        assert(stress.Spawn(desc) != 0u);
+    }
+    const auto start = std::chrono::steady_clock::now();
+    std::size_t peakParticles = 0;
+    for (int frame = 0; frame < 120; ++frame) {
+        stress.Update(1.0 / 60.0, &graph, view);
+        const VfxFrame& frameData = stress.BuildFrame();
+        peakParticles = std::max(peakParticles, stress.Metrics().activeParticles);
+        assert(frameData.instances.size() <= frameData.instances.capacity());
+    }
+    const double elapsedMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
+    assert(peakParticles <= 4096u);
+    assert(stress.Metrics().cpuUpdateMilliseconds >= 0.0);
+    std::printf("VFX host stress: peak=%zu particles, active=%zu, 120 updates+frames=%.3f ms (%.3f ms/frame)\n",
+                peakParticles, stress.Metrics().activeParticles, elapsedMs,
+                elapsedMs / 120.0);
+}
+
 }  // namespace
 
 int main() {
@@ -859,6 +1241,7 @@ int main() {
     TestCameraProjectionAndMultipleCameras();
     TestTouchCameraController();
     TestVehicleSubsystem();
+    TestParticleSystemAndVfx();
 
     const Math::Vector2 point2{3.0f, 4.0f};
     assert(NearlyEqual(point2.Length(), 5.0f));

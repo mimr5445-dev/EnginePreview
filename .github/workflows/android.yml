@@ -15,7 +15,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v5
 
-      - name: Test Engine Core, Scene, Planet/Terrain, PBR Lighting, Camera Navigation, and Vehicle System (host C++20)
+      - name: Test Engine Core, Scene, Planet/Terrain, PBR Lighting, Camera Navigation, Vehicles, and VFX (host C++20)
         run: |
           g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -pthread \
             -Iapp/src/main/cpp \
@@ -35,6 +35,9 @@ jobs:
             app/src/main/cpp/Engine/Vehicle/Vehicle.cpp \
             app/src/main/cpp/Engine/Vehicle/VehicleFollowCamera.cpp \
             app/src/main/cpp/Engine/Vehicle/VehicleTouchController.cpp \
+            app/src/main/cpp/Engine/VFX/ParticleSystem.cpp \
+            app/src/main/cpp/Engine/VFX/ParticleTexture.cpp \
+            app/src/main/cpp/Engine/VFX/VfxManager.cpp \
             app/src/main/cpp/Engine/Geometry/Mesh.cpp \
             app/src/main/cpp/Engine/Geometry/PrimitiveGenerator.cpp \
             app/src/main/cpp/Engine/Geometry/PlanetSurface.cpp \

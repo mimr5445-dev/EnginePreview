@@ -15,6 +15,7 @@
 #include "Engine/Geometry/Mesh.h"
 #include "Engine/Geometry/Texture2D.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/VFX/VfxManager.h"
 
 namespace EnginePreview::Graphics {
 
@@ -53,10 +54,12 @@ public:
     FrameResult Draw(const EnginePreview::EngineCore::Scene::Scene& scene,
                      std::string_view overlayText,
                      std::string& error,
-                     const OverlayControls& overlayControls);
+                     const OverlayControls& overlayControls,
+                     const EnginePreview::EngineCore::VFX::VfxFrame* vfxFrame = nullptr);
     void Shutdown() noexcept;
 
     bool IsReady() const noexcept { return ready_; }
+    bool SupportsGpuParticles() const noexcept { return gpuParticlesSupported_; }
     PerformanceMetrics GetPerformanceMetrics() const noexcept;
     const std::string& DeviceName() const noexcept { return deviceName_; }
     void SetBackgroundColor(const Core::Color& color) noexcept;
@@ -102,6 +105,21 @@ private:
         EnginePreview::EngineCore::Geometry::MeshId lastBoundMesh = 0;
     };
 
+    struct GpuParticleEffect final {
+        VkBuffer stateBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory stateMemory = VK_NULL_HANDLE;
+        void* stateMapped = nullptr;
+        VkMemoryPropertyFlags stateMemoryProperties = 0;
+        VkBuffer instanceBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory instanceMemory = VK_NULL_HANDLE;
+        VkBuffer indirectBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory indirectMemory = VK_NULL_HANDLE;
+        VkDescriptorSet computeDescriptorSet = VK_NULL_HANDLE;
+        std::uint32_t capacity = 0;
+        std::uint64_t resourceBytes = 0;
+        bool reset = true;
+    };
+
     struct ShadowDrawContext final {
         VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
         VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
@@ -127,6 +145,30 @@ private:
     bool CreateRenderPass(std::string& error);
     bool CreateGraphicsPipeline(std::string& error);
     bool CreateMeshPipeline(std::string& error);
+    bool CreateParticleResources(std::string& error);
+    void DestroyParticleResources() noexcept;
+    bool CreateParticlePipelines(std::string& error);
+    void DestroyParticlePipelines() noexcept;
+    bool CreateParticleBuffer(VkDeviceSize size,
+                              VkBufferUsageFlags usage,
+                              VkMemoryPropertyFlags required,
+                              VkMemoryPropertyFlags preferred,
+                              VkBuffer& buffer,
+                              VkDeviceMemory& memory,
+                              void** mapped,
+                              VkMemoryPropertyFlags* selectedProperties,
+                              std::string& error);
+    bool EnsureGpuParticleEffect(const EnginePreview::EngineCore::VFX::GpuParticleEffectFrame& effect,
+                                 std::string& error);
+    void DestroyGpuParticleEffect(GpuParticleEffect& effect) noexcept;
+    void DestroyUnusedGpuParticleEffects(
+        const EnginePreview::EngineCore::VFX::VfxFrame* vfxFrame) noexcept;
+    bool PrepareParticleFrame(VkCommandBuffer commandBuffer,
+                              const EnginePreview::EngineCore::VFX::VfxFrame* vfxFrame,
+                              std::string& error);
+    void DrawParticles(VkCommandBuffer commandBuffer,
+                       const EnginePreview::EngineCore::Scene::Scene& scene,
+                       const EnginePreview::EngineCore::VFX::VfxFrame* vfxFrame) noexcept;
     bool CreateFramebuffers(std::string& error);
     bool CreateCommandBuffers(std::string& error);
     bool CreateSyncObjects(std::string& error);
@@ -140,12 +182,14 @@ private:
     bool UploadMesh(const EnginePreview::EngineCore::Geometry::MeshPtr& mesh,
                     std::string& error);
     bool UpdateSceneUniforms(const EnginePreview::EngineCore::Scene::Scene& scene,
+                             const EnginePreview::EngineCore::VFX::VfxFrame* vfxFrame,
                              std::string& error);
     bool RecordCommandBuffer(VkCommandBuffer commandBuffer,
                              std::uint32_t imageIndex,
                              const EnginePreview::EngineCore::Scene::Scene& scene,
                              std::string_view overlayText,
                              const OverlayControls& overlayControls,
+                             const EnginePreview::EngineCore::VFX::VfxFrame* vfxFrame,
                              std::string& error);
     static void EnsureMeshUploaded(const EnginePreview::EngineCore::Scene::SceneObject& object,
                                    void* context) noexcept;
@@ -192,6 +236,8 @@ private:
     std::unordered_map<EnginePreview::EngineCore::Geometry::MeshId, GpuMesh> gpuMeshes_;
     std::unordered_map<EnginePreview::EngineCore::Geometry::TextureId, GpuTexture> gpuTextures_;
     std::unordered_map<const EnginePreview::EngineCore::Geometry::Material*, GpuMaterial> gpuMaterials_;
+    std::unordered_map<EnginePreview::EngineCore::VFX::VfxEffectId, GpuParticleEffect>
+        gpuParticleEffects_;
     std::vector<VkFramebuffer> framebuffers_;
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> commandBuffers_;
@@ -220,6 +266,24 @@ private:
     VkRenderPass shadowRenderPass_ = VK_NULL_HANDLE;
     VkPipelineLayout shadowPipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline shadowPipeline_ = VK_NULL_HANDLE;
+
+    bool gpuParticlesSupported_ = false;
+    VkDescriptorSetLayout particleTextureSetLayout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout particleComputeSetLayout_ = VK_NULL_HANDLE;
+    VkDescriptorPool particleDescriptorPool_ = VK_NULL_HANDLE;
+    VkDescriptorSet particleTextureDescriptorSet_ = VK_NULL_HANDLE;
+    VkSampler particleSampler_ = VK_NULL_HANDLE;
+    VkPipelineLayout particlePipelineLayout_ = VK_NULL_HANDLE;
+    VkPipeline particleAlphaPipeline_ = VK_NULL_HANDLE;
+    VkPipeline particleAdditivePipeline_ = VK_NULL_HANDLE;
+    VkPipelineLayout particleComputePipelineLayout_ = VK_NULL_HANDLE;
+    VkPipeline particleComputePipeline_ = VK_NULL_HANDLE;
+    VkBuffer cpuParticleInstanceBuffer_ = VK_NULL_HANDLE;
+    VkDeviceMemory cpuParticleInstanceMemory_ = VK_NULL_HANDLE;
+    void* cpuParticleInstanceMapped_ = nullptr;
+    std::uint32_t cpuParticleInstanceCursor_ = 0;
+    EnginePreview::EngineCore::Geometry::TexturePtr particleAtlasTexture_{};
+    std::uint64_t particleResourceBytes_ = 0;
 
     VkSemaphore imageAvailableSemaphore_ = VK_NULL_HANDLE;
     std::vector<VkSemaphore> renderFinishedSemaphores_;
