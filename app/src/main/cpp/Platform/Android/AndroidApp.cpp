@@ -18,6 +18,7 @@
 #include "Graphics/Vulkan/OverlayLayout.h"
 #include "Graphics/Vulkan/VulkanRenderer.h"
 #include "Platform/Android/FallbackScreen.h"
+#include "Platform/Android/WarGame.h"
 
 #include <android/input.h>
 #include <android/log.h>
@@ -73,12 +74,13 @@ using EnginePreview::EngineCore::VFX::VfxQualityProfile;
 using EnginePreview::EngineCore::VFX::VfxSpawnDesc;
 using EnginePreview::EngineCore::VFX::VfxView;
 
-constexpr std::size_t kPreviewSceneCount = 5;
+constexpr std::size_t kPreviewSceneCount = 6;
 constexpr std::size_t kMaterialPreviewScene = 0;
 constexpr std::size_t kEarthPreviewScene = 1;
 constexpr std::size_t kTerrainPreviewScene = 2;
 constexpr std::size_t kVehiclePreviewScene = 3;
 constexpr std::size_t kVfxPreviewScene = 4;
+constexpr std::size_t kGamePreviewScene = 5;
 constexpr std::size_t kVfxLoopEffectCount = 5;
 constexpr std::array<VfxEffectType, kVfxLoopEffectCount> kVfxLoopTypes{{
     VfxEffectType::Fire,
@@ -88,11 +90,24 @@ constexpr std::array<VfxEffectType, kVfxLoopEffectCount> kVfxLoopTypes{{
     VfxEffectType::Sparks,
 }};
 
+struct GameTouchState final {
+    std::int32_t primaryId = -1;
+    std::int32_t secondaryId = -1;
+    EnginePreview::EngineCore::Math::Vector2 primaryPosition{};
+    EnginePreview::EngineCore::Math::Vector2 primaryStart{};
+    EnginePreview::EngineCore::Math::Vector2 secondaryPosition{};
+    EnginePreview::EngineCore::Math::Vector2 lastMidpoint{};
+    float previousPinchDistance = 0.0f;
+    double startElapsedSeconds = 0.0;
+    bool moved = false;
+    bool multiTouch = false;
+};
+
 struct ActivityState {
     Engine engine{};
     std::array<Scene*, kPreviewSceneCount> previewScenes{};
     Scene* previewScene = nullptr;
-    std::size_t activePreviewSceneIndex = kVehiclePreviewScene;
+    std::size_t activePreviewSceneIndex = kGamePreviewScene;
     EnginePreview::EngineCore::Scene::SceneObjectId previewCubeId = 0;
     std::array<EnginePreview::EngineCore::Scene::SceneObjectId, 3> previewObjectIds{};
     EnginePreview::EngineCore::Scene::SceneObjectId earthObjectId = 0;
@@ -115,6 +130,8 @@ struct ActivityState {
     VehicleFollowCamera vehicleFollowCamera{};
     VehicleTouchController vehicleTouchController{};
     VfxManager vfx{};
+    WarGame warGame{};
+    GameTouchState gameTouch{};
     std::array<EnginePreview::EngineCore::Scene::SceneObjectId, kVfxLoopEffectCount>
         vfxEffectAnchors{};
     std::array<VfxEffectId, kVfxLoopEffectCount> vfxLoopEffects{};
@@ -298,6 +315,17 @@ bool ActivatePreviewScene(ActivityState& state, std::size_t index) {
         state.vehicleFollowCamera.SetEnabled(true, state.previewScene->ActiveCamera(), state.vehicle);
     }
     return true;
+}
+
+void SyncWarGameScene(ActivityState& state) noexcept {
+    Scene* const gameScene = state.warGame.ActiveScene();
+    state.previewScenes[kGamePreviewScene] = gameScene;
+    if (state.activePreviewSceneIndex == kGamePreviewScene) {
+        state.previewScene = gameScene;
+        if (gameScene != nullptr) {
+            state.engine.Scenes().ActivateScene(gameScene->Id());
+        }
+    }
 }
 
 void CaptureCameraHomes(ActivityState& state, std::size_t sceneIndex, Scene& scene) noexcept {
@@ -1370,6 +1398,237 @@ void InitializeForWindow(android_app* app, ActivityState& state) {
     HandleRendererFailure(state, "VULKAN INIT FAILED", error);
 }
 
+void ResetGameTouch(ActivityState& state) noexcept {
+    state.gameTouch = GameTouchState{};
+    state.controlPanelPointerId = -1;
+}
+
+bool HitGameActionPanel(const android_app* app, float x, float y,
+                        std::size_t& row, bool& rightHalf) noexcept {
+    if (app == nullptr || app->window == nullptr ||
+        !std::isfinite(x) || !std::isfinite(y)) {
+        return false;
+    }
+    const std::int32_t width = ANativeWindow_getWidth(app->window);
+    const std::int32_t height = ANativeWindow_getHeight(app->window);
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    const auto layout = EnginePreview::Graphics::Vulkan::CalculatePreviewOverlayLayout(
+        static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
+    const float left = static_cast<float>(
+        EnginePreview::Graphics::Vulkan::kOverlayTextMargin);
+    const float right = left + static_cast<float>(layout.controlWidth);
+    if (x < left || x >= right ||
+        y < static_cast<float>(layout.materialPanelY) ||
+        y >= static_cast<float>(layout.materialPanelY + layout.materialPanelHeight)) {
+        return false;
+    }
+    const float rowHeight = static_cast<float>(6u * layout.scale);
+    const std::size_t hitRow = static_cast<std::size_t>(
+        (y - static_cast<float>(layout.materialPanelY)) / rowHeight);
+    if (hitRow >= EnginePreview::Graphics::Vulkan::kMaterialControlRows) {
+        return false;
+    }
+    row = hitRow;
+    rightHalf = x >= left + static_cast<float>(layout.controlWidth) * 0.5f;
+    return true;
+}
+
+std::int32_t OnGameInputEvent(android_app* app, const AInputEvent* event,
+                              ActivityState& state, std::int32_t rawAction,
+                              std::int32_t action,
+                              std::size_t pointerCount) noexcept {
+    if (app == nullptr || event == nullptr) {
+        return 0;
+    }
+    auto& touch = state.gameTouch;
+    const auto pointerIndexForId = [event, pointerCount](std::int32_t pointerId) {
+        for (std::size_t index = 0; index < pointerCount; ++index) {
+            if (AMotionEvent_getPointerId(event, index) == pointerId) {
+                return index;
+            }
+        }
+        return pointerCount;
+    };
+    const auto positionForIndex = [event](std::size_t index) {
+        return EnginePreview::EngineCore::Math::Vector2{
+            AMotionEvent_getX(event, index), AMotionEvent_getY(event, index)};
+    };
+
+    switch (action) {
+        case AMOTION_EVENT_ACTION_DOWN: {
+            ResetGameTouch(state);
+            if (pointerCount == 0) {
+                return 0;
+            }
+            const std::int32_t pointerId = AMotionEvent_getPointerId(event, 0);
+            const auto position = positionForIndex(0);
+            std::size_t row = 0;
+            bool rightHalf = false;
+            if (HitGameActionPanel(app, position.x, position.y, row, rightHalf)) {
+                state.controlPanelPointerId = pointerId;
+                return 1;
+            }
+            touch.primaryId = pointerId;
+            touch.primaryPosition = position;
+            touch.primaryStart = position;
+            touch.lastMidpoint = position;
+            touch.startElapsedSeconds = state.engine.Statistics().elapsedSeconds;
+            return 1;
+        }
+        case AMOTION_EVENT_ACTION_POINTER_DOWN: {
+            if (state.controlPanelPointerId >= 0) {
+                return 1;
+            }
+            const std::size_t pointerIndex = static_cast<std::size_t>(
+                (rawAction & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
+                AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+            if (pointerIndex >= pointerCount) {
+                return 0;
+            }
+            const std::int32_t pointerId = AMotionEvent_getPointerId(event, pointerIndex);
+            const auto position = positionForIndex(pointerIndex);
+            if (touch.primaryId < 0) {
+                touch.primaryId = pointerId;
+                touch.primaryPosition = position;
+                touch.primaryStart = position;
+                touch.lastMidpoint = position;
+                touch.startElapsedSeconds = state.engine.Statistics().elapsedSeconds;
+            } else if (touch.secondaryId < 0 && pointerId != touch.primaryId) {
+                touch.secondaryId = pointerId;
+                touch.secondaryPosition = position;
+                touch.multiTouch = true;
+                touch.moved = true;
+                const auto delta = position - touch.primaryPosition;
+                touch.previousPinchDistance = std::sqrt(
+                    delta.x * delta.x + delta.y * delta.y);
+                touch.lastMidpoint = (position + touch.primaryPosition) * 0.5f;
+            }
+            return 1;
+        }
+        case AMOTION_EVENT_ACTION_MOVE: {
+            if (state.controlPanelPointerId >= 0) {
+                return 1;
+            }
+            if (touch.primaryId >= 0) {
+                const std::size_t index = pointerIndexForId(touch.primaryId);
+                if (index < pointerCount) {
+                    touch.primaryPosition = positionForIndex(index);
+                }
+            }
+            if (touch.secondaryId >= 0) {
+                const std::size_t index = pointerIndexForId(touch.secondaryId);
+                if (index < pointerCount) {
+                    touch.secondaryPosition = positionForIndex(index);
+                }
+            }
+            const std::int32_t windowHeight = ANativeWindow_getHeight(app->window);
+            if (touch.primaryId >= 0 && touch.secondaryId >= 0 && windowHeight > 0) {
+                const auto midpoint = (touch.primaryPosition + touch.secondaryPosition) * 0.5f;
+                const auto delta = touch.secondaryPosition - touch.primaryPosition;
+                const float distance = std::sqrt(delta.x * delta.x + delta.y * delta.y);
+                if (touch.previousPinchDistance > 1.0f && distance > 1.0f) {
+                    state.warGame.ZoomCamera(touch.previousPinchDistance / distance);
+                }
+                state.warGame.PanCameraPixels(midpoint.x - touch.lastMidpoint.x,
+                                              midpoint.y - touch.lastMidpoint.y,
+                                              static_cast<std::uint32_t>(windowHeight));
+                touch.previousPinchDistance = distance;
+                touch.lastMidpoint = midpoint;
+                touch.moved = true;
+                touch.multiTouch = true;
+            } else if (touch.primaryId >= 0 && windowHeight > 0) {
+                const auto deltaFromStart = touch.primaryPosition - touch.primaryStart;
+                if (deltaFromStart.x * deltaFromStart.x +
+                        deltaFromStart.y * deltaFromStart.y >
+                    144.0f) {
+                    touch.moved = true;
+                }
+                if (touch.moved) {
+                    state.warGame.PanCameraPixels(
+                        touch.primaryPosition.x - touch.lastMidpoint.x,
+                        touch.primaryPosition.y - touch.lastMidpoint.y,
+                        static_cast<std::uint32_t>(windowHeight));
+                }
+                touch.lastMidpoint = touch.primaryPosition;
+            }
+            return 1;
+        }
+        case AMOTION_EVENT_ACTION_UP:
+        case AMOTION_EVENT_ACTION_POINTER_UP: {
+            if (pointerCount == 0) {
+                ResetGameTouch(state);
+                return 0;
+            }
+            const std::size_t pointerIndex = action == AMOTION_EVENT_ACTION_POINTER_UP
+                ? static_cast<std::size_t>(
+                      (rawAction & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
+                      AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT)
+                : 0;
+            if (pointerIndex >= pointerCount) {
+                return 0;
+            }
+            const std::int32_t liftedId = AMotionEvent_getPointerId(event, pointerIndex);
+            const auto liftedPosition = positionForIndex(pointerIndex);
+            if (state.controlPanelPointerId >= 0) {
+                if (liftedId == state.controlPanelPointerId) {
+                    std::size_t row = 0;
+                    bool rightHalf = false;
+                    if (HitGameActionPanel(app, liftedPosition.x, liftedPosition.y,
+                                           row, rightHalf)) {
+                        state.warGame.HandleAction(row, rightHalf);
+                        SyncWarGameScene(state);
+                    }
+                    state.controlPanelPointerId = -1;
+                }
+                return 1;
+            }
+            if (liftedId == touch.secondaryId) {
+                touch.secondaryId = -1;
+                touch.previousPinchDistance = 0.0f;
+                touch.multiTouch = true;
+                return 1;
+            }
+            if (liftedId == touch.primaryId) {
+                const bool tap = !touch.moved && !touch.multiTouch &&
+                    state.engine.Statistics().elapsedSeconds - touch.startElapsedSeconds <= 0.60;
+                if (tap) {
+                    EnginePreview::EngineCore::Math::Vector3 ground{};
+                    const std::int32_t width = ANativeWindow_getWidth(app->window);
+                    const std::int32_t height = ANativeWindow_getHeight(app->window);
+                    if (width > 0 && height > 0 &&
+                        state.warGame.ScreenToGround(
+                            liftedPosition.x, liftedPosition.y,
+                            static_cast<std::uint32_t>(width),
+                            static_cast<std::uint32_t>(height), ground)) {
+                        state.warGame.HandleWorldTap(ground);
+                    }
+                }
+                if (touch.secondaryId >= 0) {
+                    touch.primaryId = touch.secondaryId;
+                    touch.primaryPosition = touch.secondaryPosition;
+                    touch.primaryStart = touch.secondaryPosition;
+                    touch.lastMidpoint = touch.secondaryPosition;
+                    touch.secondaryId = -1;
+                    touch.moved = true;
+                    touch.multiTouch = true;
+                } else {
+                    touch.primaryId = -1;
+                    touch.moved = false;
+                    touch.multiTouch = false;
+                }
+            }
+            return 1;
+        }
+        case AMOTION_EVENT_ACTION_CANCEL:
+            ResetGameTouch(state);
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
     auto* state = static_cast<ActivityState*>(app->userData);
     if (state == nullptr || event == nullptr || AInputEvent_getType(event) != AINPUT_EVENT_TYPE_MOTION ||
@@ -1402,6 +1661,10 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
         }
         return AMotionEvent_getPointerCount(event);
     };
+
+    if (state->activePreviewSceneIndex == kGamePreviewScene) {
+        return OnGameInputEvent(app, event, *state, rawAction, action, pointerCount);
+    }
 
     switch (action) {
         case AMOTION_EVENT_ACTION_DOWN: {
@@ -1594,11 +1857,13 @@ void OnAppCommand(android_app* app, std::int32_t command) {
 
         case APP_CMD_RESUME:
             state->engine.Resume();
+            state->warGame.SetApplicationPaused(false);
             state->resumed = true;
             state->fallbackDirty = true;
             break;
 
         case APP_CMD_PAUSE:
+            state->warGame.SetApplicationPaused(true);
             state->engine.Pause();
             state->engine.GetInput().Reset();
             state->cameraTouchController.Reset();
@@ -1615,11 +1880,13 @@ void OnAppCommand(android_app* app, std::int32_t command) {
 
         case APP_CMD_GAINED_FOCUS:
             state->focused = true;
+            state->warGame.SetApplicationPaused(false);
             state->fallbackDirty = true;
             break;
 
         case APP_CMD_LOST_FOCUS:
             state->focused = false;
+            state->warGame.SetApplicationPaused(true);
             state->engine.GetInput().Reset();
             state->cameraTouchController.Reset();
             state->vehicleTouchController.Reset();
@@ -1661,8 +1928,11 @@ void OnAppCommand(android_app* app, std::int32_t command) {
     }
 }
 
-std::string_view BuildActionPanelText(const ActivityState& state,
+std::string_view BuildActionPanelText(ActivityState& state,
                                       std::array<char, 128>& buffer) {
+    if (state.activePreviewSceneIndex == kGamePreviewScene) {
+        return state.warGame.ActionPanelText(buffer);
+    }
     if (state.activePreviewSceneIndex == kVfxPreviewScene) {
         constexpr std::string_view panelText =
             "STOP / BOOM\nFIRE OFF/ON\nSMOKE OFF/ON\nDUST OFF/ON\nSPARK OFF/ON";
@@ -1694,10 +1964,13 @@ std::string_view BuildActionPanelText(const ActivityState& state,
     return {buffer.data(), std::min(static_cast<std::size_t>(length), buffer.size() - 1u)};
 }
 
-std::string_view BuildOverlayText(const ActivityState& state,
+std::string_view BuildOverlayText(ActivityState& state,
                                   const EngineStatistics& statistics,
                                   bool isTouchDown,
                                   std::array<char, 128>& buffer) {
+    if (state.activePreviewSceneIndex == kGamePreviewScene) {
+        return state.warGame.OverlayText(buffer);
+    }
     const int framesPerSecond = std::clamp(static_cast<int>(statistics.framesPerSecond + 0.5), 0, 999);
     const auto& materials = ActiveMaterials(state);
     const Material* material = state.selectedMaterialIndex < ActiveMaterialCount(state) &&
@@ -1828,7 +2101,7 @@ void RunAndroidApp(android_app* app) {
     app->userData = &state;
     app->onAppCmd = OnAppCommand;
     app->onInputEvent = OnInputEvent;
-    EP_LOG_INFO("Engine Preview NativeActivity started.");
+    EP_LOG_INFO("Frontline Command NativeActivity started.");
 
     if (!state.engine.Initialize()) {
         SetFallback(state, "ENGINE INIT FAILED", "SEE LOGCAT FOR DETAILS");
@@ -1844,13 +2117,24 @@ void RunAndroidApp(android_app* app) {
         vfxProfile.lodFarDistance = 60.0f;
         vfxProfile.gpuSimulation = false;
         vfxProfile.dynamicLights = true;
-        if (!state.vfx.Initialize(vfxProfile) ||
-            !InitializePreviewScene(state) ||
-            !InitializeEarthScene(state) ||
-            !InitializeTerrainScene(state) ||
-            !InitializeVehicleScene(state) ||
-            !InitializeVfxScene(state) ||
-            !ActivatePreviewScene(state, kVehiclePreviewScene)) {
+        bool scenesReady = state.vfx.Initialize(vfxProfile) &&
+            InitializePreviewScene(state) &&
+            InitializeEarthScene(state) &&
+            InitializeTerrainScene(state) &&
+            InitializeVehicleScene(state) &&
+            InitializeVfxScene(state) &&
+            state.warGame.Initialize(state.engine, state.vfx);
+        if (scenesReady) {
+            if (app->activity != nullptr && app->activity->internalDataPath != nullptr) {
+                std::string progressPath = app->activity->internalDataPath;
+                progressPath += "/frontline_progress.txt";
+                state.warGame.SetProgressPath(progressPath);
+                state.warGame.LoadProgress(progressPath.c_str());
+            }
+            SyncWarGameScene(state);
+            scenesReady = ActivatePreviewScene(state, kGamePreviewScene);
+        }
+        if (!scenesReady) {
             SetFallback(state, "SCENE INIT FAILED", "SEE LOGCAT FOR DETAILS");
         }
     }
@@ -1884,7 +2168,10 @@ void RunAndroidApp(android_app* app) {
         }
 
         state.engine.Update();
-        if (state.previewScene != nullptr) {
+        if (state.activePreviewSceneIndex == kGamePreviewScene) {
+            state.warGame.Update(state.engine.Statistics().deltaSeconds);
+            SyncWarGameScene(state);
+        } else if (state.previewScene != nullptr) {
             if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
                 state.vehicleFollowCamera.Update(state.previewScene->ActiveCamera(), state.vehicle,
                                                   state.engine.Statistics().deltaSeconds);
@@ -1916,9 +2203,12 @@ void RunAndroidApp(android_app* app) {
             if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
                 overlayControls.vehicleSteeringText = "STEER L/R";
                 overlayControls.vehiclePedalText = "BRAKE / GO";
+            } else if (state.activePreviewSceneIndex == kGamePreviewScene) {
+                overlayControls.showCameraPanel = false;
             }
             const VfxFrame* vfxFrame = nullptr;
-            if (state.activePreviewSceneIndex == kVfxPreviewScene) {
+            if (state.activePreviewSceneIndex == kVfxPreviewScene ||
+                state.activePreviewSceneIndex == kGamePreviewScene) {
                 vfxFrame = &state.vfx.BuildFrame();
             }
             std::string error;

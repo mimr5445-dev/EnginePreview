@@ -31,6 +31,7 @@ add_library(engine_preview SHARED
     "${CPP_ROOT}/Engine/Core/Time/Time.cpp"
     "${CPP_ROOT}/Engine/Core/Input/Input.cpp"
     "${CPP_ROOT}/Engine/Core/Engine.cpp"
+    "${CPP_ROOT}/Engine/Game/TacticsGame.cpp"
     "${CPP_ROOT}/Engine/Scene/Camera.cpp"
     "${CPP_ROOT}/Engine/Scene/CameraTouchController.cpp"
     "${CPP_ROOT}/Engine/Scene/Scene.cpp"
@@ -52,6 +53,7 @@ add_library(engine_preview SHARED
     "${CPP_ROOT}/Engine/Lighting/SceneLighting.cpp"
     "${CPP_ROOT}/Platform/Android/AndroidApp.cpp"
     "${CPP_ROOT}/Platform/Android/FallbackScreen.cpp"
+    "${CPP_ROOT}/Platform/Android/WarGame.cpp"
     "${CPP_ROOT}/Graphics/Vulkan/VulkanRenderer.cpp"
 )
 
