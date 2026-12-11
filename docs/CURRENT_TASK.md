@@ -18,7 +18,7 @@
 | الفرع | `arena/f02587e1-enginepreview` |
 | PR | https://github.com/mimr5445-dev/RM/pull/10 — `MERGED` |
 | آخر CI ناجح قبل الدمج | https://github.com/mimr5445-dev/RM/actions/runs/48893603380 |
-| آخر APK | `frontline-command-release-apk-43` |
+| آخر APK على `main` | `frontline-command-release-apk-47` من Run `48894313146` |
 | دُمج في `main` | `47c8f49b91f034e001c318017a1d372b88020f47` |
 | المهمة التالية | `T-001`، وهي `BLOCKED` حتى تصل أدلة الهاتف |
 
