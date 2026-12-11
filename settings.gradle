@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = 'EnginePreview'
+rootProject.name = 'RM'
 include ':app'
