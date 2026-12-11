@@ -1,0 +1,1000 @@
+#include "Graphics/Vulkan/VulkanRenderer.h"
+
+#include "Core/Log.h"
+#include "Graphics/Vulkan/Shaders/TriangleShaders.h"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace EnginePreview::Graphics {
+namespace {
+
+bool HasInstanceExtension(const std::vector<VkExtensionProperties>& extensions, const char* name) {
+    return std::any_of(extensions.begin(), extensions.end(), [name](const VkExtensionProperties& extension) {
+        return std::strcmp(extension.extensionName, name) == 0;
+    });
+}
+
+std::string VkResultName(VkResult result) {
+    switch (result) {
+        case VK_SUCCESS: return "VK_SUCCESS";
+        case VK_NOT_READY: return "VK_NOT_READY";
+        case VK_TIMEOUT: return "VK_TIMEOUT";
+        case VK_EVENT_SET: return "VK_EVENT_SET";
+        case VK_EVENT_RESET: return "VK_EVENT_RESET";
+        case VK_INCOMPLETE: return "VK_INCOMPLETE";
+        case VK_ERROR_OUT_OF_HOST_MEMORY: return "VK_ERROR_OUT_OF_HOST_MEMORY";
+        case VK_ERROR_OUT_OF_DEVICE_MEMORY: return "VK_ERROR_OUT_OF_DEVICE_MEMORY";
+        case VK_ERROR_INITIALIZATION_FAILED: return "VK_ERROR_INITIALIZATION_FAILED";
+        case VK_ERROR_DEVICE_LOST: return "VK_ERROR_DEVICE_LOST";
+        case VK_ERROR_MEMORY_MAP_FAILED: return "VK_ERROR_MEMORY_MAP_FAILED";
+        case VK_ERROR_LAYER_NOT_PRESENT: return "VK_ERROR_LAYER_NOT_PRESENT";
+        case VK_ERROR_EXTENSION_NOT_PRESENT: return "VK_ERROR_EXTENSION_NOT_PRESENT";
+        case VK_ERROR_FEATURE_NOT_PRESENT: return "VK_ERROR_FEATURE_NOT_PRESENT";
+        case VK_ERROR_INCOMPATIBLE_DRIVER: return "VK_ERROR_INCOMPATIBLE_DRIVER";
+        case VK_ERROR_TOO_MANY_OBJECTS: return "VK_ERROR_TOO_MANY_OBJECTS";
+        case VK_ERROR_FORMAT_NOT_SUPPORTED: return "VK_ERROR_FORMAT_NOT_SUPPORTED";
+        case VK_ERROR_SURFACE_LOST_KHR: return "VK_ERROR_SURFACE_LOST_KHR";
+        case VK_ERROR_NATIVE_WINDOW_IN_USE_KHR: return "VK_ERROR_NATIVE_WINDOW_IN_USE_KHR";
+        case VK_SUBOPTIMAL_KHR: return "VK_SUBOPTIMAL_KHR";
+        case VK_ERROR_OUT_OF_DATE_KHR: return "VK_ERROR_OUT_OF_DATE_KHR";
+        default: return "VK_RESULT_UNKNOWN";
+    }
+}
+
+bool FindQueueFamilies(VkPhysicalDevice device,
+                       VkSurfaceKHR surface,
+                       std::uint32_t& graphicsFamily,
+                       std::uint32_t& presentFamily) {
+    std::uint32_t familyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, nullptr);
+    if (familyCount == 0) {
+        return false;
+    }
+
+    std::vector<VkQueueFamilyProperties> families(familyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, families.data());
+
+    graphicsFamily = UINT32_MAX;
+    presentFamily = UINT32_MAX;
+    std::uint32_t combinedFamily = UINT32_MAX;
+
+    for (std::uint32_t index = 0; index < familyCount; ++index) {
+        if (families[index].queueCount == 0) {
+            continue;
+        }
+
+        const bool supportsGraphics = (families[index].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
+        VkBool32 supportsPresent = VK_FALSE;
+        if (vkGetPhysicalDeviceSurfaceSupportKHR(device, index, surface, &supportsPresent) != VK_SUCCESS) {
+            continue;
+        }
+
+        if (supportsGraphics && graphicsFamily == UINT32_MAX) {
+            graphicsFamily = index;
+        }
+        if (supportsPresent == VK_TRUE && presentFamily == UINT32_MAX) {
+            presentFamily = index;
+        }
+        if (supportsGraphics && supportsPresent == VK_TRUE) {
+            combinedFamily = index;
+            break;
+        }
+    }
+
+    if (combinedFamily != UINT32_MAX) {
+        graphicsFamily = combinedFamily;
+        presentFamily = combinedFamily;
+    }
+    return graphicsFamily != UINT32_MAX && presentFamily != UINT32_MAX;
+}
+
+VkSurfaceFormatKHR ChooseSurfaceFormat(const std::vector<VkSurfaceFormatKHR>& formats) {
+    for (const VkFormat preferred : {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM}) {
+        const auto found = std::find_if(formats.begin(), formats.end(), [preferred](const VkSurfaceFormatKHR& format) {
+            return format.format == preferred && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+        });
+        if (found != formats.end()) {
+            return *found;
+        }
+    }
+
+    VkSurfaceFormatKHR chosen = formats.front();
+    if (chosen.format == VK_FORMAT_UNDEFINED) {
+        chosen.format = VK_FORMAT_B8G8R8A8_UNORM;
+    }
+    return chosen;
+}
+
+VkCompositeAlphaFlagBitsKHR ChooseCompositeAlpha(VkCompositeAlphaFlagsKHR supported) {
+    constexpr std::array<VkCompositeAlphaFlagBitsKHR, 4> candidates{
+        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+        VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+        VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+    };
+    for (const VkCompositeAlphaFlagBitsKHR candidate : candidates) {
+        if ((supported & candidate) != 0) {
+            return candidate;
+        }
+    }
+    return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+}
+
+}  // namespace
+
+VulkanRenderer::VulkanRenderer(Core::RenderSettings settings) : settings_(settings) {}
+
+VulkanRenderer::~VulkanRenderer() {
+    Shutdown();
+}
+
+void VulkanRenderer::SetBackgroundColor(const Core::Color& color) noexcept {
+    settings_.background = color;
+}
+
+bool VulkanRenderer::Initialize(ANativeWindow* window, std::string& error) {
+    Shutdown();
+    error.clear();
+    if (window == nullptr) {
+        error = "Android supplied no native window for the Vulkan surface.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+
+    window_ = window;
+    if (!CreateInstance(error) ||
+        !CreateSurface(error) ||
+        !SelectPhysicalDevice(error) ||
+        !CreateLogicalDevice(error) ||
+        !CreateCommandPool(error) ||
+        !CreateSwapchainResources(error) ||
+        !CreateSyncObjects(error)) {
+        Shutdown();
+        return false;
+    }
+
+    ready_ = true;
+    EP_LOG_INFO("Vulkan renderer ready on %s (%ux%u swapchain).",
+                deviceName_.c_str(), swapchainExtent_.width, swapchainExtent_.height);
+    return true;
+}
+
+bool VulkanRenderer::CreateInstance(std::string& error) {
+    std::uint32_t extensionCount = 0;
+    VkResult result = vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, nullptr);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkEnumerateInstanceExtensionProperties", error);
+    }
+
+    std::vector<VkExtensionProperties> availableExtensions(extensionCount);
+    result = vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, availableExtensions.data());
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkEnumerateInstanceExtensionProperties", error);
+    }
+
+    if (!HasInstanceExtension(availableExtensions, VK_KHR_SURFACE_EXTENSION_NAME)) {
+        error = "Vulkan runtime does not expose VK_KHR_surface.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+    if (!HasInstanceExtension(availableExtensions, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
+        error = "Vulkan runtime does not expose VK_KHR_android_surface.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+
+    const std::array<const char*, 2> requiredExtensions{
+        VK_KHR_SURFACE_EXTENSION_NAME,
+        VK_KHR_ANDROID_SURFACE_EXTENSION_NAME,
+    };
+
+    VkApplicationInfo applicationInfo{};
+    applicationInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    applicationInfo.pApplicationName = "Engine Preview";
+    applicationInfo.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
+    applicationInfo.pEngineName = "Engine Preview Native Core";
+    applicationInfo.engineVersion = VK_MAKE_VERSION(0, 1, 0);
+    applicationInfo.apiVersion = VK_API_VERSION_1_0;
+
+    VkInstanceCreateInfo createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    createInfo.pApplicationInfo = &applicationInfo;
+    createInfo.enabledExtensionCount = static_cast<std::uint32_t>(requiredExtensions.size());
+    createInfo.ppEnabledExtensionNames = requiredExtensions.data();
+
+    result = vkCreateInstance(&createInfo, nullptr, &instance_);
+    return result == VK_SUCCESS || SetVulkanError(result, "vkCreateInstance", error);
+}
+
+bool VulkanRenderer::CreateSurface(std::string& error) {
+    VkAndroidSurfaceCreateInfoKHR createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+    createInfo.window = window_;
+
+    const VkResult result = vkCreateAndroidSurfaceKHR(instance_, &createInfo, nullptr, &surface_);
+    return result == VK_SUCCESS || SetVulkanError(result, "vkCreateAndroidSurfaceKHR", error);
+}
+
+bool VulkanRenderer::SelectPhysicalDevice(std::string& error) {
+    std::uint32_t deviceCount = 0;
+    VkResult result = vkEnumeratePhysicalDevices(instance_, &deviceCount, nullptr);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkEnumeratePhysicalDevices", error);
+    }
+    if (deviceCount == 0) {
+        error = "No Vulkan-capable physical device was reported by the Android runtime.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+
+    std::vector<VkPhysicalDevice> devices(deviceCount);
+    result = vkEnumeratePhysicalDevices(instance_, &deviceCount, devices.data());
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkEnumeratePhysicalDevices", error);
+    }
+
+    for (const VkPhysicalDevice candidate : devices) {
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(candidate, &properties);
+        if (properties.apiVersion < VK_API_VERSION_1_0) {
+            continue;
+        }
+
+        std::uint32_t extensionCount = 0;
+        result = vkEnumerateDeviceExtensionProperties(candidate, nullptr, &extensionCount, nullptr);
+        if (result != VK_SUCCESS) {
+            continue;
+        }
+        std::vector<VkExtensionProperties> extensions(extensionCount);
+        result = vkEnumerateDeviceExtensionProperties(candidate, nullptr, &extensionCount, extensions.data());
+        if (result != VK_SUCCESS || !HasInstanceExtension(extensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+            continue;
+        }
+
+        std::uint32_t graphicsFamily = UINT32_MAX;
+        std::uint32_t presentFamily = UINT32_MAX;
+        if (!FindQueueFamilies(candidate, surface_, graphicsFamily, presentFamily)) {
+            continue;
+        }
+
+        std::uint32_t formatCount = 0;
+        std::uint32_t presentModeCount = 0;
+        const VkResult formatResult = vkGetPhysicalDeviceSurfaceFormatsKHR(candidate, surface_, &formatCount, nullptr);
+        const VkResult modeResult = vkGetPhysicalDeviceSurfacePresentModesKHR(candidate, surface_, &presentModeCount, nullptr);
+        if (formatResult != VK_SUCCESS || modeResult != VK_SUCCESS || formatCount == 0 || presentModeCount == 0) {
+            continue;
+        }
+
+        physicalDevice_ = candidate;
+        graphicsQueueFamily_ = graphicsFamily;
+        presentQueueFamily_ = presentFamily;
+        deviceName_ = properties.deviceName;
+        EP_LOG_INFO("Selected Vulkan device: %s (API %u.%u.%u).",
+                    deviceName_.c_str(),
+                    VK_VERSION_MAJOR(properties.apiVersion),
+                    VK_VERSION_MINOR(properties.apiVersion),
+                    VK_VERSION_PATCH(properties.apiVersion));
+        return true;
+    }
+
+    error = "No Vulkan device supports graphics, Android surface presentation, and VK_KHR_swapchain.";
+    EP_LOG_ERROR("%s", error.c_str());
+    return false;
+}
+
+bool VulkanRenderer::CreateLogicalDevice(std::string& error) {
+    const float queuePriority = 1.0f;
+    std::vector<VkDeviceQueueCreateInfo> queueInfos;
+    const std::array<std::uint32_t, 2> queueFamilies{graphicsQueueFamily_, presentQueueFamily_};
+    for (std::size_t index = 0; index < queueFamilies.size(); ++index) {
+        if (index == 1 && queueFamilies[index] == queueFamilies[0]) {
+            continue;
+        }
+        VkDeviceQueueCreateInfo queueInfo{};
+        queueInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        queueInfo.queueFamilyIndex = queueFamilies[index];
+        queueInfo.queueCount = 1;
+        queueInfo.pQueuePriorities = &queuePriority;
+        queueInfos.push_back(queueInfo);
+    }
+
+    const char* deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    VkPhysicalDeviceFeatures enabledFeatures{};
+    VkDeviceCreateInfo createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    createInfo.queueCreateInfoCount = static_cast<std::uint32_t>(queueInfos.size());
+    createInfo.pQueueCreateInfos = queueInfos.data();
+    createInfo.enabledExtensionCount = 1;
+    createInfo.ppEnabledExtensionNames = deviceExtensions;
+    createInfo.pEnabledFeatures = &enabledFeatures;
+
+    VkResult result = vkCreateDevice(physicalDevice_, &createInfo, nullptr, &device_);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkCreateDevice", error);
+    }
+
+    vkGetDeviceQueue(device_, graphicsQueueFamily_, 0, &graphicsQueue_);
+    vkGetDeviceQueue(device_, presentQueueFamily_, 0, &presentQueue_);
+    return true;
+}
+
+bool VulkanRenderer::CreateCommandPool(std::string& error) {
+    VkCommandPoolCreateInfo createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    createInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    createInfo.queueFamilyIndex = graphicsQueueFamily_;
+
+    const VkResult result = vkCreateCommandPool(device_, &createInfo, nullptr, &commandPool_);
+    return result == VK_SUCCESS || SetVulkanError(result, "vkCreateCommandPool", error);
+}
+
+bool VulkanRenderer::CreateSwapchainResources(std::string& error) {
+    VkSurfaceCapabilitiesKHR capabilities{};
+    VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice_, surface_, &capabilities);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", error);
+    }
+    if ((capabilities.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) == 0) {
+        error = "The Android Vulkan surface does not support color-attachment swapchain images.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+
+    std::uint32_t formatCount = 0;
+    result = vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice_, surface_, &formatCount, nullptr);
+    if (result != VK_SUCCESS || formatCount == 0) {
+        if (result != VK_SUCCESS) {
+            return SetVulkanError(result, "vkGetPhysicalDeviceSurfaceFormatsKHR", error);
+        }
+        error = "The Android Vulkan surface reports no supported image formats.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+    std::vector<VkSurfaceFormatKHR> formats(formatCount);
+    result = vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice_, surface_, &formatCount, formats.data());
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkGetPhysicalDeviceSurfaceFormatsKHR", error);
+    }
+    formats.resize(formatCount);
+
+    std::uint32_t presentModeCount = 0;
+    result = vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice_, surface_, &presentModeCount, nullptr);
+    if (result != VK_SUCCESS || presentModeCount == 0) {
+        if (result != VK_SUCCESS) {
+            return SetVulkanError(result, "vkGetPhysicalDeviceSurfacePresentModesKHR", error);
+        }
+        error = "The Android Vulkan surface reports no supported present modes.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+    std::vector<VkPresentModeKHR> presentModes(presentModeCount);
+    result = vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice_, surface_, &presentModeCount, presentModes.data());
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkGetPhysicalDeviceSurfacePresentModesKHR", error);
+    }
+    presentModes.resize(presentModeCount);
+    if (std::find(presentModes.begin(), presentModes.end(), VK_PRESENT_MODE_FIFO_KHR) == presentModes.end()) {
+        error = "The Android Vulkan surface does not expose the required FIFO present mode.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+
+    const VkSurfaceFormatKHR surfaceFormat = ChooseSurfaceFormat(formats);
+    swapchainFormat_ = surfaceFormat.format;
+
+    VkExtent2D extent{};
+    if (capabilities.currentExtent.width != std::numeric_limits<std::uint32_t>::max()) {
+        extent = capabilities.currentExtent;
+    } else {
+        const std::int32_t nativeWidth = ANativeWindow_getWidth(window_);
+        const std::int32_t nativeHeight = ANativeWindow_getHeight(window_);
+        if (nativeWidth <= 0 || nativeHeight <= 0) {
+            error = "Android surface has no drawable size yet; waiting for a valid window.";
+            EP_LOG_WARN("%s", error.c_str());
+            return false;
+        }
+        extent.width = std::clamp(static_cast<std::uint32_t>(nativeWidth),
+                                  capabilities.minImageExtent.width,
+                                  capabilities.maxImageExtent.width);
+        extent.height = std::clamp(static_cast<std::uint32_t>(nativeHeight),
+                                   capabilities.minImageExtent.height,
+                                   capabilities.maxImageExtent.height);
+    }
+    if (extent.width == 0 || extent.height == 0) {
+        error = "Android Vulkan surface resolved to a zero-sized swapchain.";
+        EP_LOG_WARN("%s", error.c_str());
+        return false;
+    }
+    swapchainExtent_ = extent;
+
+    std::uint32_t imageCount = capabilities.minImageCount + 1;
+    if (capabilities.maxImageCount > 0 && imageCount > capabilities.maxImageCount) {
+        imageCount = capabilities.maxImageCount;
+    }
+
+    VkSwapchainCreateInfoKHR createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    createInfo.surface = surface_;
+    createInfo.minImageCount = imageCount;
+    createInfo.imageFormat = surfaceFormat.format;
+    createInfo.imageColorSpace = surfaceFormat.colorSpace;
+    createInfo.imageExtent = extent;
+    createInfo.imageArrayLayers = 1;
+    createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    createInfo.preTransform = capabilities.currentTransform;
+    createInfo.compositeAlpha = ChooseCompositeAlpha(capabilities.supportedCompositeAlpha);
+    createInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    createInfo.clipped = VK_TRUE;
+    createInfo.oldSwapchain = VK_NULL_HANDLE;
+
+    std::array<std::uint32_t, 2> queueFamilyIndices{graphicsQueueFamily_, presentQueueFamily_};
+    if (graphicsQueueFamily_ != presentQueueFamily_) {
+        createInfo.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
+        createInfo.queueFamilyIndexCount = static_cast<std::uint32_t>(queueFamilyIndices.size());
+        createInfo.pQueueFamilyIndices = queueFamilyIndices.data();
+    } else {
+        createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    }
+
+    result = vkCreateSwapchainKHR(device_, &createInfo, nullptr, &swapchain_);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkCreateSwapchainKHR", error);
+    }
+
+    std::uint32_t actualImageCount = 0;
+    result = vkGetSwapchainImagesKHR(device_, swapchain_, &actualImageCount, nullptr);
+    if (result != VK_SUCCESS || actualImageCount == 0) {
+        if (result != VK_SUCCESS) {
+            return SetVulkanError(result, "vkGetSwapchainImagesKHR", error);
+        }
+        error = "Vulkan created a swapchain with no images.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+    swapchainImages_.resize(actualImageCount);
+    result = vkGetSwapchainImagesKHR(device_, swapchain_, &actualImageCount, swapchainImages_.data());
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkGetSwapchainImagesKHR", error);
+    }
+    swapchainImages_.resize(actualImageCount);
+
+    imageViews_.reserve(swapchainImages_.size());
+    for (const VkImage image : swapchainImages_) {
+        VkImageViewCreateInfo viewInfo{};
+        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        viewInfo.image = image;
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = swapchainFormat_;
+        viewInfo.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
+        viewInfo.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
+        viewInfo.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
+        viewInfo.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
+        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        viewInfo.subresourceRange.baseMipLevel = 0;
+        viewInfo.subresourceRange.levelCount = 1;
+        viewInfo.subresourceRange.baseArrayLayer = 0;
+        viewInfo.subresourceRange.layerCount = 1;
+
+        VkImageView imageView = VK_NULL_HANDLE;
+        result = vkCreateImageView(device_, &viewInfo, nullptr, &imageView);
+        if (result != VK_SUCCESS) {
+            return SetVulkanError(result, "vkCreateImageView", error);
+        }
+        imageViews_.push_back(imageView);
+    }
+
+    return CreateRenderPass(error) &&
+           CreateGraphicsPipeline(error) &&
+           CreateFramebuffers(error) &&
+           CreateCommandBuffers(error);
+}
+
+bool VulkanRenderer::CreateRenderPass(std::string& error) {
+    VkAttachmentDescription colorAttachment{};
+    colorAttachment.format = swapchainFormat_;
+    colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    colorAttachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+    VkAttachmentReference colorReference{};
+    colorReference.attachment = 0;
+    colorReference.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &colorReference;
+
+    VkSubpassDependency dependency{};
+    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dependency.dstSubpass = 0;
+    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.srcAccessMask = 0;
+    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+    VkRenderPassCreateInfo createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    createInfo.attachmentCount = 1;
+    createInfo.pAttachments = &colorAttachment;
+    createInfo.subpassCount = 1;
+    createInfo.pSubpasses = &subpass;
+    createInfo.dependencyCount = 1;
+    createInfo.pDependencies = &dependency;
+
+    const VkResult result = vkCreateRenderPass(device_, &createInfo, nullptr, &renderPass_);
+    return result == VK_SUCCESS || SetVulkanError(result, "vkCreateRenderPass", error);
+}
+
+bool VulkanRenderer::CreateGraphicsPipeline(std::string& error) {
+    VkShaderModule vertexModule = VK_NULL_HANDLE;
+    VkShaderModule fragmentModule = VK_NULL_HANDLE;
+
+    VkShaderModuleCreateInfo shaderInfo{};
+    shaderInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    shaderInfo.codeSize = sizeof(Vulkan::Shaders::kTriangleVertex);
+    shaderInfo.pCode = Vulkan::Shaders::kTriangleVertex;
+    VkResult result = vkCreateShaderModule(device_, &shaderInfo, nullptr, &vertexModule);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkCreateShaderModule(vertex)", error);
+    }
+
+    shaderInfo.codeSize = sizeof(Vulkan::Shaders::kTriangleFragment);
+    shaderInfo.pCode = Vulkan::Shaders::kTriangleFragment;
+    result = vkCreateShaderModule(device_, &shaderInfo, nullptr, &fragmentModule);
+    if (result != VK_SUCCESS) {
+        vkDestroyShaderModule(device_, vertexModule, nullptr);
+        return SetVulkanError(result, "vkCreateShaderModule(fragment)", error);
+    }
+
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    result = vkCreatePipelineLayout(device_, &layoutInfo, nullptr, &pipelineLayout_);
+    if (result != VK_SUCCESS) {
+        vkDestroyShaderModule(device_, fragmentModule, nullptr);
+        vkDestroyShaderModule(device_, vertexModule, nullptr);
+        return SetVulkanError(result, "vkCreatePipelineLayout", error);
+    }
+
+    std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages{};
+    shaderStages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    shaderStages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    shaderStages[0].module = vertexModule;
+    shaderStages[0].pName = "main";
+    shaderStages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    shaderStages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    shaderStages[1].module = fragmentModule;
+    shaderStages[1].pName = "main";
+
+    VkPipelineVertexInputStateCreateInfo vertexInput{};
+    vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+
+    VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
+    inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    inputAssembly.primitiveRestartEnable = VK_FALSE;
+
+    VkPipelineViewportStateCreateInfo viewportState{};
+    viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    viewportState.viewportCount = 1;
+    viewportState.scissorCount = 1;
+
+    VkPipelineRasterizationStateCreateInfo rasterization{};
+    rasterization.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rasterization.depthClampEnable = VK_FALSE;
+    rasterization.rasterizerDiscardEnable = VK_FALSE;
+    rasterization.polygonMode = VK_POLYGON_MODE_FILL;
+    rasterization.cullMode = VK_CULL_MODE_NONE;
+    rasterization.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rasterization.depthBiasEnable = VK_FALSE;
+    rasterization.lineWidth = 1.0f;
+
+    VkPipelineMultisampleStateCreateInfo multisampling{};
+    multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    VkPipelineColorBlendAttachmentState colorBlendAttachment{};
+    colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT |
+                                          VK_COLOR_COMPONENT_G_BIT |
+                                          VK_COLOR_COMPONENT_B_BIT |
+                                          VK_COLOR_COMPONENT_A_BIT;
+    colorBlendAttachment.blendEnable = VK_FALSE;
+
+    VkPipelineColorBlendStateCreateInfo colorBlending{};
+    colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    colorBlending.logicOpEnable = VK_FALSE;
+    colorBlending.attachmentCount = 1;
+    colorBlending.pAttachments = &colorBlendAttachment;
+
+    const std::array<VkDynamicState, 2> dynamicStates{
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR,
+    };
+    VkPipelineDynamicStateCreateInfo dynamicState{};
+    dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamicState.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
+    dynamicState.pDynamicStates = dynamicStates.data();
+
+    VkGraphicsPipelineCreateInfo pipelineInfo{};
+    pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    pipelineInfo.stageCount = static_cast<std::uint32_t>(shaderStages.size());
+    pipelineInfo.pStages = shaderStages.data();
+    pipelineInfo.pVertexInputState = &vertexInput;
+    pipelineInfo.pInputAssemblyState = &inputAssembly;
+    pipelineInfo.pViewportState = &viewportState;
+    pipelineInfo.pRasterizationState = &rasterization;
+    pipelineInfo.pMultisampleState = &multisampling;
+    pipelineInfo.pColorBlendState = &colorBlending;
+    pipelineInfo.pDynamicState = &dynamicState;
+    pipelineInfo.layout = pipelineLayout_;
+    pipelineInfo.renderPass = renderPass_;
+    pipelineInfo.subpass = 0;
+    pipelineInfo.basePipelineIndex = -1;
+
+    result = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipeline_);
+    vkDestroyShaderModule(device_, fragmentModule, nullptr);
+    vkDestroyShaderModule(device_, vertexModule, nullptr);
+    return result == VK_SUCCESS || SetVulkanError(result, "vkCreateGraphicsPipelines", error);
+}
+
+bool VulkanRenderer::CreateFramebuffers(std::string& error) {
+    framebuffers_.reserve(imageViews_.size());
+    for (const VkImageView imageView : imageViews_) {
+        VkFramebufferCreateInfo createInfo{};
+        createInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        createInfo.renderPass = renderPass_;
+        createInfo.attachmentCount = 1;
+        createInfo.pAttachments = &imageView;
+        createInfo.width = swapchainExtent_.width;
+        createInfo.height = swapchainExtent_.height;
+        createInfo.layers = 1;
+
+        VkFramebuffer framebuffer = VK_NULL_HANDLE;
+        const VkResult result = vkCreateFramebuffer(device_, &createInfo, nullptr, &framebuffer);
+        if (result != VK_SUCCESS) {
+            return SetVulkanError(result, "vkCreateFramebuffer", error);
+        }
+        framebuffers_.push_back(framebuffer);
+    }
+    return true;
+}
+
+bool VulkanRenderer::CreateCommandBuffers(std::string& error) {
+    if (framebuffers_.empty()) {
+        error = "Cannot allocate Vulkan command buffers without swapchain framebuffers.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+
+    commandBuffers_.resize(framebuffers_.size(), VK_NULL_HANDLE);
+    VkCommandBufferAllocateInfo allocateInfo{};
+    allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocateInfo.commandPool = commandPool_;
+    allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocateInfo.commandBufferCount = static_cast<std::uint32_t>(commandBuffers_.size());
+
+    const VkResult result = vkAllocateCommandBuffers(device_, &allocateInfo, commandBuffers_.data());
+    if (result != VK_SUCCESS) {
+        commandBuffers_.clear();
+        return SetVulkanError(result, "vkAllocateCommandBuffers", error);
+    }
+    return true;
+}
+
+bool VulkanRenderer::CreateSyncObjects(std::string& error) {
+    VkSemaphoreCreateInfo semaphoreInfo{};
+    semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    VkResult result = vkCreateSemaphore(device_, &semaphoreInfo, nullptr, &imageAvailableSemaphore_);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkCreateSemaphore(imageAvailable)", error);
+    }
+    renderFinishedSemaphores_.resize(swapchainImages_.size(), VK_NULL_HANDLE);
+    for (VkSemaphore& semaphore : renderFinishedSemaphores_) {
+        result = vkCreateSemaphore(device_, &semaphoreInfo, nullptr, &semaphore);
+        if (result != VK_SUCCESS) {
+            return SetVulkanError(result, "vkCreateSemaphore(renderFinished)", error);
+        }
+    }
+
+    VkFenceCreateInfo fenceInfo{};
+    fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    result = vkCreateFence(device_, &fenceInfo, nullptr, &inFlightFence_);
+    return result == VK_SUCCESS || SetVulkanError(result, "vkCreateFence", error);
+}
+
+bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
+                                         std::uint32_t imageIndex,
+                                         std::string& error) {
+    VkResult result = vkResetCommandBuffer(commandBuffer, 0);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkResetCommandBuffer", error);
+    }
+
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    result = vkBeginCommandBuffer(commandBuffer, &beginInfo);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkBeginCommandBuffer", error);
+    }
+
+    VkClearValue clearValue{};
+    clearValue.color.float32[0] = settings_.background.red;
+    clearValue.color.float32[1] = settings_.background.green;
+    clearValue.color.float32[2] = settings_.background.blue;
+    clearValue.color.float32[3] = settings_.background.alpha;
+
+    VkRenderPassBeginInfo renderPassInfo{};
+    renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    renderPassInfo.renderPass = renderPass_;
+    renderPassInfo.framebuffer = framebuffers_[imageIndex];
+    renderPassInfo.renderArea.offset = {0, 0};
+    renderPassInfo.renderArea.extent = swapchainExtent_;
+    renderPassInfo.clearValueCount = 1;
+    renderPassInfo.pClearValues = &clearValue;
+
+    vkCmdBeginRenderPass(commandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline_);
+
+    VkViewport viewport{};
+    viewport.x = 0.0f;
+    viewport.y = 0.0f;
+    viewport.width = static_cast<float>(swapchainExtent_.width);
+    viewport.height = static_cast<float>(swapchainExtent_.height);
+    viewport.minDepth = 0.0f;
+    viewport.maxDepth = 1.0f;
+    VkRect2D scissor{};
+    scissor.offset = {0, 0};
+    scissor.extent = swapchainExtent_;
+    vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+    vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+    vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+    vkCmdEndRenderPass(commandBuffer);
+
+    result = vkEndCommandBuffer(commandBuffer);
+    return result == VK_SUCCESS || SetVulkanError(result, "vkEndCommandBuffer", error);
+}
+
+bool VulkanRenderer::RecreateSwapchain(std::string& error) {
+    error.clear();
+    if (device_ == VK_NULL_HANDLE || surface_ == VK_NULL_HANDLE || window_ == nullptr) {
+        error = "Cannot recreate the Vulkan swapchain without a live device, surface, and Android window.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+
+    ready_ = false;
+    const VkResult idleResult = vkDeviceWaitIdle(device_);
+    if (idleResult != VK_SUCCESS) {
+        return SetVulkanError(idleResult, "vkDeviceWaitIdle(swapchain recreation)", error);
+    }
+
+    DestroySyncObjects();
+    DestroySwapchainResources();
+    if (!CreateSwapchainResources(error) || !CreateSyncObjects(error)) {
+        return false;
+    }
+
+    ready_ = true;
+    EP_LOG_INFO("Recreated Vulkan swapchain (%ux%u).", swapchainExtent_.width, swapchainExtent_.height);
+    return true;
+}
+
+FrameResult VulkanRenderer::Draw(std::string& error) {
+    error.clear();
+    if (!ready_) {
+        error = "Vulkan renderer is not ready.";
+        return FrameResult::Error;
+    }
+
+    VkResult result = vkWaitForFences(device_, 1, &inFlightFence_, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+    if (result != VK_SUCCESS) {
+        ready_ = false;
+        SetVulkanError(result, "vkWaitForFences", error);
+        return FrameResult::Error;
+    }
+
+    std::uint32_t imageIndex = 0;
+    result = vkAcquireNextImageKHR(device_, swapchain_, std::numeric_limits<std::uint64_t>::max(),
+                                   imageAvailableSemaphore_, VK_NULL_HANDLE, &imageIndex);
+    if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+        return FrameResult::RecreateSwapchain;
+    }
+    const bool acquireSuboptimal = result == VK_SUBOPTIMAL_KHR;
+    if (result != VK_SUCCESS && !acquireSuboptimal) {
+        ready_ = false;
+        SetVulkanError(result, "vkAcquireNextImageKHR", error);
+        return FrameResult::Error;
+    }
+    if (imageIndex >= commandBuffers_.size()) {
+        ready_ = false;
+        error = "Vulkan returned a swapchain image index outside the recorded command buffer range.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return FrameResult::Error;
+    }
+
+    if (imageIndex >= renderFinishedSemaphores_.size()) {
+        ready_ = false;
+        error = "Vulkan returned a swapchain image without a matching presentation semaphore.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return FrameResult::Error;
+    }
+
+    if (!RecordCommandBuffer(commandBuffers_[imageIndex], imageIndex, error)) {
+        ready_ = false;
+        return FrameResult::Error;
+    }
+
+    result = vkResetFences(device_, 1, &inFlightFence_);
+    if (result != VK_SUCCESS) {
+        ready_ = false;
+        SetVulkanError(result, "vkResetFences", error);
+        return FrameResult::Error;
+    }
+
+    const VkSemaphore renderFinishedSemaphore = renderFinishedSemaphores_[imageIndex];
+    const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.waitSemaphoreCount = 1;
+    submitInfo.pWaitSemaphores = &imageAvailableSemaphore_;
+    submitInfo.pWaitDstStageMask = &waitStage;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers = &commandBuffers_[imageIndex];
+    submitInfo.signalSemaphoreCount = 1;
+    submitInfo.pSignalSemaphores = &renderFinishedSemaphore;
+
+    result = vkQueueSubmit(graphicsQueue_, 1, &submitInfo, inFlightFence_);
+    if (result != VK_SUCCESS) {
+        ready_ = false;
+        SetVulkanError(result, "vkQueueSubmit", error);
+        return FrameResult::Error;
+    }
+
+    VkPresentInfoKHR presentInfo{};
+    presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    presentInfo.waitSemaphoreCount = 1;
+    presentInfo.pWaitSemaphores = &renderFinishedSemaphore;
+    presentInfo.swapchainCount = 1;
+    presentInfo.pSwapchains = &swapchain_;
+    presentInfo.pImageIndices = &imageIndex;
+
+    result = vkQueuePresentKHR(presentQueue_, &presentInfo);
+    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || acquireSuboptimal) {
+        return FrameResult::RecreateSwapchain;
+    }
+    if (result != VK_SUCCESS) {
+        ready_ = false;
+        SetVulkanError(result, "vkQueuePresentKHR", error);
+        return FrameResult::Error;
+    }
+    return FrameResult::Rendered;
+}
+
+void VulkanRenderer::DestroySyncObjects() noexcept {
+    if (device_ == VK_NULL_HANDLE) {
+        imageAvailableSemaphore_ = VK_NULL_HANDLE;
+        renderFinishedSemaphores_.clear();
+        inFlightFence_ = VK_NULL_HANDLE;
+        return;
+    }
+    if (inFlightFence_ != VK_NULL_HANDLE) {
+        vkDestroyFence(device_, inFlightFence_, nullptr);
+        inFlightFence_ = VK_NULL_HANDLE;
+    }
+    for (const VkSemaphore semaphore : renderFinishedSemaphores_) {
+        if (semaphore != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device_, semaphore, nullptr);
+        }
+    }
+    renderFinishedSemaphores_.clear();
+    if (imageAvailableSemaphore_ != VK_NULL_HANDLE) {
+        vkDestroySemaphore(device_, imageAvailableSemaphore_, nullptr);
+        imageAvailableSemaphore_ = VK_NULL_HANDLE;
+    }
+}
+
+void VulkanRenderer::DestroySwapchainResources() noexcept {
+    if (device_ == VK_NULL_HANDLE) {
+        commandBuffers_.clear();
+        framebuffers_.clear();
+        imageViews_.clear();
+        swapchainImages_.clear();
+        swapchain_ = VK_NULL_HANDLE;
+        renderPass_ = VK_NULL_HANDLE;
+        pipelineLayout_ = VK_NULL_HANDLE;
+        graphicsPipeline_ = VK_NULL_HANDLE;
+        return;
+    }
+
+    if (commandPool_ != VK_NULL_HANDLE && !commandBuffers_.empty()) {
+        vkFreeCommandBuffers(device_, commandPool_, static_cast<std::uint32_t>(commandBuffers_.size()), commandBuffers_.data());
+        commandBuffers_.clear();
+    }
+    for (const VkFramebuffer framebuffer : framebuffers_) {
+        if (framebuffer != VK_NULL_HANDLE) {
+            vkDestroyFramebuffer(device_, framebuffer, nullptr);
+        }
+    }
+    framebuffers_.clear();
+
+    if (graphicsPipeline_ != VK_NULL_HANDLE) {
+        vkDestroyPipeline(device_, graphicsPipeline_, nullptr);
+        graphicsPipeline_ = VK_NULL_HANDLE;
+    }
+    if (pipelineLayout_ != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
+        pipelineLayout_ = VK_NULL_HANDLE;
+    }
+    if (renderPass_ != VK_NULL_HANDLE) {
+        vkDestroyRenderPass(device_, renderPass_, nullptr);
+        renderPass_ = VK_NULL_HANDLE;
+    }
+    for (const VkImageView imageView : imageViews_) {
+        if (imageView != VK_NULL_HANDLE) {
+            vkDestroyImageView(device_, imageView, nullptr);
+        }
+    }
+    imageViews_.clear();
+    swapchainImages_.clear();
+
+    if (swapchain_ != VK_NULL_HANDLE) {
+        vkDestroySwapchainKHR(device_, swapchain_, nullptr);
+        swapchain_ = VK_NULL_HANDLE;
+    }
+    swapchainFormat_ = VK_FORMAT_UNDEFINED;
+    swapchainExtent_ = {};
+}
+
+void VulkanRenderer::Shutdown() noexcept {
+    ready_ = false;
+    if (device_ != VK_NULL_HANDLE) {
+        vkDeviceWaitIdle(device_);
+    }
+
+    DestroySyncObjects();
+    DestroySwapchainResources();
+
+    if (device_ != VK_NULL_HANDLE && commandPool_ != VK_NULL_HANDLE) {
+        vkDestroyCommandPool(device_, commandPool_, nullptr);
+        commandPool_ = VK_NULL_HANDLE;
+    }
+    if (device_ != VK_NULL_HANDLE) {
+        vkDestroyDevice(device_, nullptr);
+        device_ = VK_NULL_HANDLE;
+    }
+    if (instance_ != VK_NULL_HANDLE && surface_ != VK_NULL_HANDLE) {
+        vkDestroySurfaceKHR(instance_, surface_, nullptr);
+        surface_ = VK_NULL_HANDLE;
+    }
+    if (instance_ != VK_NULL_HANDLE) {
+        vkDestroyInstance(instance_, nullptr);
+        instance_ = VK_NULL_HANDLE;
+    }
+
+    physicalDevice_ = VK_NULL_HANDLE;
+    graphicsQueue_ = VK_NULL_HANDLE;
+    presentQueue_ = VK_NULL_HANDLE;
+    graphicsQueueFamily_ = UINT32_MAX;
+    presentQueueFamily_ = UINT32_MAX;
+    deviceName_.clear();
+    window_ = nullptr;
+}
+
+bool VulkanRenderer::SetVulkanError(VkResult result, const char* operation, std::string& error) const {
+    error = std::string(operation) + " failed: " + VkResultName(result) +
+            " (" + std::to_string(static_cast<int>(result)) + ").";
+    EP_LOG_ERROR("%s", error.c_str());
+    return false;
+}
+
+}  // namespace EnginePreview::Graphics
