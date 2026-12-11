@@ -54,41 +54,51 @@ adb logcat -s EnginePreview
 
 ## GitHub Actions
 
-`.github/workflows/android.yml` builds `assembleDebug` on every push and pull request, and can also be run manually. A successful run uploads **`app-debug.apk`** as the `engine-preview-debug-apk-<run number>` artifact for 14 days. The workflow installs the pinned SDK, NDK, and CMake packages and emits Gradle/CMake errors in the job log.
+`.github/workflows/android.yml` runs the dependency-free C++20 Engine Core tests and builds `assembleDebug` on every push and pull request; it can also be run manually. A successful run uploads **`app-debug.apk`** as the `engine-preview-debug-apk-<run number>` artifact for 14 days. The workflow installs the pinned SDK, NDK, and CMake packages and emits test, Gradle, and CMake errors in the job log.
 
 ## Architecture
 
 ```text
 app/src/main/AndroidManifest.xml
 app/src/main/cpp/
+  Engine/Core/
+    Application/                    Platform-neutral lifecycle state machine
+    Logger/                         Injectable logging sink and formatting
+    Time/                           steady-clock delta/elapsed/frame counters
+    Input/                          Platform-neutral primary-touch state
+    Math/                           Vector2, Vector3, Matrix4, Quaternion
+    Transform/                      Position, rotation, scale, local matrix
+    Engine.h/.cpp                   Core initialization/update coordinator
   Core/
-    Log.h, Log.cpp                 Android logging boundary
-    RenderSettings.h               Shared background-color setting
+    Log.h, Log.cpp                  Existing app/Vulkan log adapter
+    RenderSettings.h                Shared background-color setting
   Platform/Android/
-    AndroidApp.h, AndroidApp.cpp   NativeActivity lifecycle/event loop
-    FallbackScreen.h/.cpp          Visible software error/status screen
+    AndroidApp.h, AndroidApp.cpp    NativeActivity lifecycle/event/input bridge
+    FallbackScreen.h/.cpp           Software error/status screen
   Graphics/Vulkan/
-    VulkanRenderer.h/.cpp          Vulkan instance, device, surface,
-                                   swapchain, pipeline, synchronization
+    VulkanRenderer.h/.cpp           Vulkan instance, device, surface,
+                                    swapchain, triangle and stats overlay
     Shaders/
-      triangle.vert, triangle.frag GLSL shader sources
-      TriangleShaders.h            Embedded Vulkan SPIR-V 1.0 bytecode
-  main.cpp                         NativeActivity entry point
-CMakeLists.txt                      NDK native target and native_app_glue
-app/build.gradle                    Android application / ABI configuration
-build.gradle, settings.gradle       Gradle project configuration
-gradle/wrapper/                    Gradle 8.9 wrapper
-.github/workflows/android.yml       Automated debug APK build
+      triangle.vert, triangle.frag  GLSL sources
+      TriangleShaders.h             Embedded Vulkan SPIR-V 1.0 bytecode
+  main.cpp                          NativeActivity entry point
+CMakeLists.txt                       NDK native target and native_app_glue
+app/build.gradle                     Android application / ABI configuration
+build.gradle, settings.gradle        Gradle project configuration
+gradle/wrapper/                     Gradle 8.9 wrapper
+.github/workflows/android.yml        Core tests and automated debug APK build
+tests/EngineCoreTests.cpp            Host-side core/math/input/time tests
 ```
 
-`Platform/Android` owns NativeActivity lifecycle events and surface lifetime. `Graphics/Vulkan` owns Vulkan resources and frame submission; it does not own Android lifecycle callbacks. The first renderer intentionally uses one frame in flight, a color-only render pass, and a vertex-index-generated triangle. GLSL sources are kept beside a generated SPIR-V header so the Android build does not need an external shader compiler.
+`Platform/Android` owns NativeActivity lifecycle events, translates Android touch input, and manages the native surface. It feeds those events into the independent `Engine/Core` modules. `Engine` coordinates lifecycle, time, and input; the math and transform systems remain standalone. `Graphics/Vulkan` owns Vulkan resources and frame submission, and draws the colored triangle plus a small 3x5 bitmap-text overlay containing engine state, FPS, delta time, frame count, and touch state. The renderer intentionally uses one frame in flight and a color-only render pass. GLSL sources are kept beside embedded SPIR-V so the Android build does not need a shader compiler.
 
-To change the clear color, edit `Core/RenderSettings.h`; that setting is used by both Vulkan rendering and the software fallback. No GPU model is hard-coded. The renderer selects a physical device at runtime based on graphics/presentation queues, Android surface formats/modes, and `VK_KHR_swapchain` support.
+The logger is platform-neutral and uses an injectable sink; the Android host routes it to logcat. The core tests compile and run on the GitHub-hosted Linux runner without Android or Vulkan dependencies. To change the clear color, edit `Core/RenderSettings.h`; that setting is used by both Vulkan rendering and the software fallback. No GPU model is hard-coded. The renderer selects a physical device at runtime based on graphics/presentation queues, Android surface formats/modes, and `VK_KHR_swapchain` support.
 
 ## Lifecycle and limitations
 
-- NativeActivity pause, focus, window create/destroy, and low-memory events are handled in the native event loop.
+- NativeActivity start/resume/pause/stop/destroy, focus, window create/destroy, and low-memory events are forwarded into the engine lifecycle.
 - Window-size/configuration changes trigger swapchain recreation; a newly created surface rebuilds the Vulkan renderer. The manifest allows normal orientation and screen-size changes.
-- Vulkan initialization and frame errors are logged with operation/result details. The fallback screen displays an error state when the native window supports a known Android pixel format.
+- Android pointer events are translated to a reusable primary-touch input state. The Vulkan preview overlay shows Engine Core status, smoothed FPS, delta milliseconds, frame count, and touch state.
+- Vulkan initialization and frame errors are logged with operation/result details. The fallback screen displays an error state and refreshed timing statistics when the native window supports a known Android pixel format.
 - No physical-device installation or on-device rendering test is claimed by this repository setup. Validate the APK on target hardware (including the Galaxy Note 20 Ultra) after building it.
-- This is an initial rendering host, not a complete engine: there is no input system, asset pipeline, scene graph, audio, or advanced renderer yet.
+- This is an initial core, not a complete engine: Android input currently tracks one primary touch pointer; there is no asset pipeline, scene graph, audio, physics, terrain, vehicles, particles, or advanced renderer yet.

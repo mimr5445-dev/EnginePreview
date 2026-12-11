@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -12,6 +13,55 @@
 
 namespace EnginePreview::Graphics {
 namespace {
+
+constexpr std::uint32_t kOverlayLines = 5;
+constexpr std::uint32_t kOverlayCharactersPerLine = 16;
+constexpr std::uint32_t kOverlayCharacterCount = kOverlayLines * kOverlayCharactersPerLine;
+constexpr std::uint32_t kOverlayTextMargin = 12;
+
+struct OverlayPushConstants {
+    std::uint32_t mode = 0;
+    std::uint32_t textScale = 1;
+    std::uint32_t lineCount = kOverlayLines;
+    std::uint32_t charactersPerLine = kOverlayCharactersPerLine;
+    std::array<std::uint32_t, kOverlayCharacterCount / 4> packedText{};
+};
+static_assert(sizeof(OverlayPushConstants) <= 128, "Vulkan guarantees at least 128 push-constant bytes.");
+
+OverlayPushConstants MakeOverlayPushConstants(std::string_view text, std::uint32_t scale) {
+    OverlayPushConstants constants{};
+    constants.mode = 1;
+    constants.textScale = scale;
+
+    std::array<std::uint8_t, kOverlayCharacterCount> characters{};
+    characters.fill(static_cast<std::uint8_t>(' '));
+    std::uint32_t line = 0;
+    std::uint32_t column = 0;
+    for (const char value : text) {
+        if (value == '\r') {
+            continue;
+        }
+        if (value == '\n') {
+            if (line + 1 >= kOverlayLines) {
+                break;
+            }
+            ++line;
+            column = 0;
+            continue;
+        }
+        if (column < kOverlayCharactersPerLine) {
+            characters[line * kOverlayCharactersPerLine + column] =
+                static_cast<std::uint8_t>(std::toupper(static_cast<unsigned char>(value)));
+            ++column;
+        }
+    }
+
+    for (std::uint32_t index = 0; index < kOverlayCharacterCount; ++index) {
+        constants.packedText[index / 4] |=
+            static_cast<std::uint32_t>(characters[index]) << ((index % 4) * 8);
+    }
+    return constants;
+}
 
 bool HasInstanceExtension(const std::vector<VkExtensionProperties>& extensions, const char* name) {
     return std::any_of(extensions.begin(), extensions.end(), [name](const VkExtensionProperties& extension) {
@@ -556,8 +606,15 @@ bool VulkanRenderer::CreateGraphicsPipeline(std::string& error) {
         return SetVulkanError(result, "vkCreateShaderModule(fragment)", error);
     }
 
+    VkPushConstantRange pushConstantRange{};
+    pushConstantRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    pushConstantRange.offset = 0;
+    pushConstantRange.size = static_cast<std::uint32_t>(sizeof(OverlayPushConstants));
+
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &pushConstantRange;
     result = vkCreatePipelineLayout(device_, &layoutInfo, nullptr, &pipelineLayout_);
     if (result != VK_SUCCESS) {
         vkDestroyShaderModule(device_, fragmentModule, nullptr);
@@ -714,6 +771,7 @@ bool VulkanRenderer::CreateSyncObjects(std::string& error) {
 
 bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
                                          std::uint32_t imageIndex,
+                                         std::string_view overlayText,
                                          std::string& error) {
     VkResult result = vkResetCommandBuffer(commandBuffer, 0);
     if (result != VK_SUCCESS) {
@@ -757,7 +815,34 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
     scissor.extent = swapchainExtent_;
     vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
     vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+
+    OverlayPushConstants triangleConstants{};
+    triangleConstants.mode = 0;
+    vkCmdPushConstants(commandBuffer, pipelineLayout_,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, static_cast<std::uint32_t>(sizeof(triangleConstants)), &triangleConstants);
     vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+
+    if (!overlayText.empty() && swapchainExtent_.width > kOverlayTextMargin &&
+        swapchainExtent_.height > kOverlayTextMargin) {
+        const std::uint32_t scale = std::clamp(swapchainExtent_.width / 360u, 1u, 3u);
+        const OverlayPushConstants overlayConstants = MakeOverlayPushConstants(overlayText, scale);
+        vkCmdPushConstants(commandBuffer, pipelineLayout_,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, static_cast<std::uint32_t>(sizeof(overlayConstants)), &overlayConstants);
+
+        VkRect2D overlayScissor{};
+        overlayScissor.offset = {static_cast<std::int32_t>(kOverlayTextMargin),
+                                 static_cast<std::int32_t>(kOverlayTextMargin)};
+        overlayScissor.extent.width = std::min(kOverlayCharactersPerLine * 4u * scale,
+                                               swapchainExtent_.width - kOverlayTextMargin);
+        overlayScissor.extent.height = std::min(kOverlayLines * 6u * scale,
+                                                swapchainExtent_.height - kOverlayTextMargin);
+        if (overlayScissor.extent.width > 0 && overlayScissor.extent.height > 0) {
+            vkCmdSetScissor(commandBuffer, 0, 1, &overlayScissor);
+            vkCmdDraw(commandBuffer, 6, 1, 0, 0);
+        }
+    }
     vkCmdEndRenderPass(commandBuffer);
 
     result = vkEndCommandBuffer(commandBuffer);
@@ -789,7 +874,7 @@ bool VulkanRenderer::RecreateSwapchain(std::string& error) {
     return true;
 }
 
-FrameResult VulkanRenderer::Draw(std::string& error) {
+FrameResult VulkanRenderer::Draw(std::string_view overlayText, std::string& error) {
     error.clear();
     if (!ready_) {
         error = "Vulkan renderer is not ready.";
@@ -829,7 +914,7 @@ FrameResult VulkanRenderer::Draw(std::string& error) {
         return FrameResult::Error;
     }
 
-    if (!RecordCommandBuffer(commandBuffers_[imageIndex], imageIndex, error)) {
+    if (!RecordCommandBuffer(commandBuffers_[imageIndex], imageIndex, overlayText, error)) {
         ready_ = false;
         return FrameResult::Error;
     }

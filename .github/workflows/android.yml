@@ -15,6 +15,20 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v5
 
+      - name: Test Engine Core (host C++20)
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -pthread \
+            -Iapp/src/main/cpp \
+            tests/EngineCoreTests.cpp \
+            app/src/main/cpp/Core/Log.cpp \
+            app/src/main/cpp/Engine/Core/Application/Application.cpp \
+            app/src/main/cpp/Engine/Core/Logger/Logger.cpp \
+            app/src/main/cpp/Engine/Core/Time/Time.cpp \
+            app/src/main/cpp/Engine/Core/Input/Input.cpp \
+            app/src/main/cpp/Engine/Core/Engine.cpp \
+            -o /tmp/engine-core-tests
+          /tmp/engine-core-tests
+
       - name: Set up Java 17
         uses: actions/setup-java@v5
         with:
