@@ -1,0 +1,84 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct ParticleState {
+    vec4 positionAge;
+    vec4 velocityLifetime;
+    vec4 startColorSize;
+    vec4 endColorSize;
+    vec4 alphaRotation;
+    vec4 extra;
+};
+
+layout(std430, set = 0, binding = 0) buffer ParticleBuffer {
+    ParticleState particles[];
+};
+layout(std430, set = 0, binding = 1) buffer InstanceBuffer {
+    vec4 instances[];
+};
+layout(std430, set = 0, binding = 2) buffer IndirectBuffer {
+    uint vertexCount;
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+} drawCommand;
+
+layout(push_constant, std430) uniform SimulationData {
+    vec4 gravityDrag;
+    vec4 windTurbulence;
+    vec4 step;
+} simulation;
+
+void main() {
+    const uint index = gl_GlobalInvocationID.x;
+    const uint capacity = uint(max(0.0, simulation.step.z));
+    if (index >= capacity) {
+        return;
+    }
+    ParticleState particle = particles[index];
+    if (particle.positionAge.w >= particle.velocityLifetime.w) {
+        return;
+    }
+    const float delta = simulation.step.x;
+    particle.positionAge.w += delta;
+    if (particle.positionAge.w >= particle.velocityLifetime.w) {
+        particle.positionAge.w = particle.velocityLifetime.w;
+        particles[index] = particle;
+        return;
+    }
+
+    const float age = particle.positionAge.w;
+    const float life = clamp(age / max(0.001, particle.velocityLifetime.w), 0.0, 1.0);
+    vec3 velocity = particle.velocityLifetime.xyz;
+    velocity += (simulation.gravityDrag.xyz + simulation.windTurbulence.xyz) * delta;
+    if (simulation.windTurbulence.w > 0.0) {
+        const float phase = particle.extra.y + age * 2.7;
+        const vec3 noise = vec3(sin(phase * 1.7),
+                                cos(phase * 2.3 + 1.7),
+                                sin(phase * 1.3 + 3.1));
+        velocity += noise * (simulation.windTurbulence.w * delta);
+    }
+    velocity *= 1.0 / (1.0 + max(0.0, simulation.gravityDrag.w) * delta);
+    particle.velocityLifetime.xyz = velocity;
+    particle.positionAge.xyz += velocity * delta;
+
+    const float rotation = particle.alphaRotation.z + particle.alphaRotation.w * delta;
+    particle.alphaRotation.z = rotation;
+    const float size = mix(particle.startColorSize.w, particle.endColorSize.w, life);
+    const vec3 color = mix(particle.startColorSize.rgb, particle.endColorSize.rgb, life);
+    const float alpha = mix(particle.alphaRotation.x, particle.alphaRotation.y, life);
+
+    const uint instanceIndex = atomicAdd(drawCommand.instanceCount, 1u);
+    // The CPU pool bounds live slots to capacity. Keep the GPU path equally
+    // safe if a driver ever observes an unexpected state transition.
+    if (instanceIndex >= capacity) {
+        atomicAdd(drawCommand.instanceCount, 0xffffffffu);
+        return;
+    }
+    instances[instanceIndex * 3u + 0u] = vec4(particle.positionAge.xyz, size);
+    instances[instanceIndex * 3u + 1u] = vec4(color, alpha);
+    instances[instanceIndex * 3u + 2u] = vec4(rotation, particle.extra.x,
+                                               particle.extra.z, particle.extra.w);
+    particles[index] = particle;
+}
