@@ -3,6 +3,7 @@
 #include <android/native_window.h>
 #include <vulkan/vulkan.h>
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -10,7 +11,9 @@
 #include <vector>
 
 #include "Core/RenderSettings.h"
+#include "Engine/Geometry/Material.h"
 #include "Engine/Geometry/Mesh.h"
+#include "Engine/Geometry/Texture2D.h"
 #include "Engine/Scene/Scene.h"
 
 namespace EnginePreview::Graphics {
@@ -25,6 +28,13 @@ enum class FrameResult {
 // in Platform/Android, so the renderer can later be replaced by another backend.
 class VulkanRenderer final {
 public:
+    struct PerformanceMetrics final {
+        std::uint64_t estimatedGpuMemoryBytes = 0;
+        double gpuFrameMilliseconds = 0.0;
+        bool gpuTimestampQueriesAvailable = false;
+        bool gpuFrameTimeAvailable = false;
+    };
+
     explicit VulkanRenderer(Core::RenderSettings settings = {});
     ~VulkanRenderer();
 
@@ -39,6 +49,7 @@ public:
     void Shutdown() noexcept;
 
     bool IsReady() const noexcept { return ready_; }
+    PerformanceMetrics GetPerformanceMetrics() const noexcept;
     const std::string& DeviceName() const noexcept { return deviceName_; }
     void SetBackgroundColor(const Core::Color& color) noexcept;
 
@@ -51,16 +62,42 @@ private:
         std::uint32_t indexCount = 0;
     };
 
+    struct GpuTexture final {
+        EnginePreview::EngineCore::Geometry::TexturePtr source;
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+    };
+
+    struct GpuMaterial final {
+        EnginePreview::EngineCore::Geometry::MaterialPtr source;
+        VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+        std::array<EnginePreview::EngineCore::Geometry::TextureId, 5> textureIds{};
+        bool descriptorsValid = false;
+    };
+
     struct MeshUploadContext final {
         VulkanRenderer* renderer = nullptr;
         std::string* error = nullptr;
+        EnginePreview::EngineCore::Geometry::TexturePtr environmentTexture{};
         bool success = true;
     };
 
     struct MeshDrawContext final {
         VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
         VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-        EnginePreview::EngineCore::Math::Matrix4 viewProjection{};
+        VkDescriptorSet globalDescriptorSet = VK_NULL_HANDLE;
+        const std::unordered_map<const EnginePreview::EngineCore::Geometry::Material*, GpuMaterial>*
+            gpuMaterials = nullptr;
+        const std::unordered_map<EnginePreview::EngineCore::Geometry::MeshId, GpuMesh>*
+            gpuMeshes = nullptr;
+        EnginePreview::EngineCore::Geometry::MeshId lastBoundMesh = 0;
+    };
+
+    struct ShadowDrawContext final {
+        VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+        VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+        VkDescriptorSet globalDescriptorSet = VK_NULL_HANDLE;
         const std::unordered_map<EnginePreview::EngineCore::Geometry::MeshId, GpuMesh>*
             gpuMeshes = nullptr;
         EnginePreview::EngineCore::Geometry::MeshId lastBoundMesh = 0;
@@ -71,6 +108,12 @@ private:
     bool SelectPhysicalDevice(std::string& error);
     bool CreateLogicalDevice(std::string& error);
     bool CreateCommandPool(std::string& error);
+    void CreateTimestampResources() noexcept;
+    void UpdateTimestampMetrics() noexcept;
+    void DestroyTimestampResources() noexcept;
+    bool CreateLightingResources(std::string& error);
+    bool CreateShadowResources(std::string& error);
+    bool CreateShadowPipeline(std::string& error);
     bool CreateSwapchainResources(std::string& error);
     bool CreateDepthResources(std::string& error);
     bool CreateRenderPass(std::string& error);
@@ -79,10 +122,17 @@ private:
     bool CreateFramebuffers(std::string& error);
     bool CreateCommandBuffers(std::string& error);
     bool CreateSyncObjects(std::string& error);
-    bool EnsureSceneMeshes(const EnginePreview::EngineCore::Scene::Scene& scene,
-                           std::string& error);
+    bool EnsureSceneResources(const EnginePreview::EngineCore::Scene::Scene& scene,
+                              std::string& error);
+    bool EnsureTexture(const EnginePreview::EngineCore::Geometry::TexturePtr& texture,
+                       std::string& error);
+    bool EnsureMaterial(const EnginePreview::EngineCore::Geometry::MaterialPtr& material,
+                        const EnginePreview::EngineCore::Geometry::TexturePtr& environmentTexture,
+                        std::string& error);
     bool UploadMesh(const EnginePreview::EngineCore::Geometry::MeshPtr& mesh,
                     std::string& error);
+    bool UpdateSceneUniforms(const EnginePreview::EngineCore::Scene::Scene& scene,
+                             std::string& error);
     bool RecordCommandBuffer(VkCommandBuffer commandBuffer,
                              std::uint32_t imageIndex,
                              const EnginePreview::EngineCore::Scene::Scene& scene,
@@ -92,9 +142,13 @@ private:
                                    void* context) noexcept;
     static void DrawSceneMesh(const EnginePreview::EngineCore::Scene::SceneObject& object,
                               void* context) noexcept;
+    static void DrawShadowMesh(const EnginePreview::EngineCore::Scene::SceneObject& object,
+                               void* context) noexcept;
 
     void DestroySyncObjects() noexcept;
     void DestroyMeshCache() noexcept;
+    void DestroyTextureCache() noexcept;
+    void DestroyLightingResources() noexcept;
     void DestroyDepthResources() noexcept;
     void DestroySwapchainResources() noexcept;
     bool SetVulkanError(VkResult result, const char* operation, std::string& error) const;
@@ -127,13 +181,46 @@ private:
     VkPipelineLayout meshPipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline meshPipeline_ = VK_NULL_HANDLE;
     std::unordered_map<EnginePreview::EngineCore::Geometry::MeshId, GpuMesh> gpuMeshes_;
+    std::unordered_map<EnginePreview::EngineCore::Geometry::TextureId, GpuTexture> gpuTextures_;
+    std::unordered_map<const EnginePreview::EngineCore::Geometry::Material*, GpuMaterial> gpuMaterials_;
     std::vector<VkFramebuffer> framebuffers_;
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> commandBuffers_;
 
+    VkBuffer lightingUniformBuffer_ = VK_NULL_HANDLE;
+    VkDeviceMemory lightingUniformMemory_ = VK_NULL_HANDLE;
+    void* lightingUniformMapped_ = nullptr;
+    VkMemoryPropertyFlags lightingUniformMemoryProperties_ = 0;
+    VkDescriptorSetLayout globalDescriptorSetLayout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout materialDescriptorSetLayout_ = VK_NULL_HANDLE;
+    VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
+    VkDescriptorSet globalDescriptorSet_ = VK_NULL_HANDLE;
+    VkSampler textureSampler_ = VK_NULL_HANDLE;
+    VkSampler shadowSampler_ = VK_NULL_HANDLE;
+    EnginePreview::EngineCore::Geometry::TexturePtr defaultBaseColorTexture_{};
+    EnginePreview::EngineCore::Geometry::TexturePtr defaultNormalTexture_{};
+    EnginePreview::EngineCore::Geometry::TexturePtr defaultMetallicRoughnessTexture_{};
+    EnginePreview::EngineCore::Geometry::TexturePtr defaultOcclusionTexture_{};
+    EnginePreview::EngineCore::Geometry::TexturePtr defaultEnvironmentTexture_{};
+
+    VkFormat shadowMapFormat_ = VK_FORMAT_UNDEFINED;
+    VkImage shadowMapImage_ = VK_NULL_HANDLE;
+    VkDeviceMemory shadowMapMemory_ = VK_NULL_HANDLE;
+    VkImageView shadowMapView_ = VK_NULL_HANDLE;
+    VkFramebuffer shadowMapFramebuffer_ = VK_NULL_HANDLE;
+    VkRenderPass shadowRenderPass_ = VK_NULL_HANDLE;
+    VkPipelineLayout shadowPipelineLayout_ = VK_NULL_HANDLE;
+    VkPipeline shadowPipeline_ = VK_NULL_HANDLE;
+
     VkSemaphore imageAvailableSemaphore_ = VK_NULL_HANDLE;
     std::vector<VkSemaphore> renderFinishedSemaphores_;
     VkFence inFlightFence_ = VK_NULL_HANDLE;
+    VkQueryPool timestampQueryPool_ = VK_NULL_HANDLE;
+    std::uint32_t timestampValidBits_ = 0;
+    double timestampPeriodNanoseconds_ = 0.0;
+    double gpuFrameMilliseconds_ = 0.0;
+    bool timestampResultsPending_ = false;
+    bool gpuFrameTimeAvailable_ = false;
     bool ready_ = false;
 };
 

@@ -7,20 +7,31 @@
 #include "Engine/Core/Transform/Transform.h"
 #include "Engine/Geometry/Material.h"
 #include "Engine/Geometry/Mesh.h"
+#include "Engine/Geometry/PlanetSurface.h"
+#include "Engine/Geometry/Terrain.h"
+#include "Engine/Geometry/Texture2D.h"
+#include "Engine/Lighting/Pbr.h"
+#include "Engine/Lighting/SceneLighting.h"
 #include "Engine/Geometry/PrimitiveGenerator.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/CameraTouchController.h"
 #include "Engine/Scene/SceneManager.h"
 #include "Core/Log.h"
+#include "Graphics/Vulkan/OverlayLayout.h"
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -70,6 +81,15 @@ bool MatrixNearlyEqual(const EnginePreview::EngineCore::Math::Matrix4& left,
     return true;
 }
 
+void AdvanceCameraController(EnginePreview::EngineCore::Scene::CameraTouchController& controller,
+                             EnginePreview::EngineCore::Scene::Camera& camera,
+                             std::size_t frames = 60) {
+    constexpr double deltaSeconds = 1.0 / 60.0;
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        controller.Update(camera, deltaSeconds);
+    }
+}
+
 void ValidateGeneratedMesh(const EnginePreview::EngineCore::Geometry::MeshPtr& mesh) {
     using EnginePreview::EngineCore::Math::Vector3;
     using EnginePreview::EngineCore::Geometry::Vertex;
@@ -103,6 +123,80 @@ void ValidateGeneratedMesh(const EnginePreview::EngineCore::Geometry::MeshPtr& m
         const Vector3 vertexNormal = first.normal + second.normal + third.normal;
         assert(faceNormal.Dot(vertexNormal) > 0.0f);
     }
+}
+
+void TestPbrLightingAndResources() {
+    using namespace EnginePreview::EngineCore;
+
+    const auto baseColorMap = std::make_shared<Geometry::Texture2D>(
+        1, 1, std::vector<std::uint8_t>{180, 120, 90, 255}, Geometry::TextureColorSpace::SRGB);
+    assert(baseColorMap->Id() != 0);
+    assert(baseColorMap->Width() == 1 && baseColorMap->Height() == 1);
+    assert(baseColorMap->Pixels().size() == 4);
+    assert(baseColorMap->ColorSpace() == Geometry::TextureColorSpace::SRGB);
+
+    bool rejectedInvalidTexture = false;
+    try {
+        Geometry::Texture2D invalidTexture(2, 2, std::vector<std::uint8_t>{255, 255, 255, 255});
+    } catch (const std::invalid_argument&) {
+        rejectedInvalidTexture = true;
+    }
+    assert(rejectedInvalidTexture);
+
+    Geometry::Material editable({0.82f, 0.31f, 0.12f}, 0.9f);
+    editable.metallic = 0.65f;
+    editable.roughness = 0.24f;
+    editable.baseColorTexture = baseColorMap;
+    const auto sharedMaterial = std::make_shared<Geometry::Material>(editable);
+    sharedMaterial->roughness = 0.37f;
+    assert(sharedMaterial->baseColorTexture == baseColorMap);
+    assert(NearlyEqual(sharedMaterial->metallic, 0.65f));
+    assert(NearlyEqual(sharedMaterial->roughness, 0.37f));
+
+    Lighting::SceneLighting lights;
+    assert(lights.AddDirectionalLight({{0.0f, -1.0f, 0.0f}, {1.0f, 0.9f, 0.8f}, 3.5f, true}));
+    assert(lights.AddPointLight({{1.0f, 2.0f, 3.0f}, {0.3f, 0.5f, 1.0f}, 20.0f, 9.0f}));
+    assert(lights.AddSpotLight({{0.0f, 2.0f, 1.0f}, {0.0f, -1.0f, 0.0f},
+                                {1.0f, 0.4f, 0.2f}, 12.0f, 7.0f, 15.0f, 28.0f}));
+    assert(lights.DirectionalLightCount() == 1 && lights.PointLightCount() == 1 &&
+           lights.SpotLightCount() == 1);
+    assert(NearlyEqual(lights.PointLightAt(0).position.x, 1.0f));
+    lights.PointLightAt(0).intensity = 42.0f;
+    assert(NearlyEqual(lights.PointLightAt(0).intensity, 42.0f));
+    lights.ClearLights();
+    assert(lights.DirectionalLightCount() == 0 && lights.PointLightCount() == 0 &&
+           lights.SpotLightCount() == 0);
+
+    const Math::Vector3 baseColor{0.82f, 0.31f, 0.12f};
+    const Math::Vector3 normal{0.0f, 0.0f, 1.0f};
+    const Math::Vector3 view{0.0f, 0.0f, 1.0f};
+    const Math::Vector3 radiance{4.0f, 4.0f, 4.0f};
+    const Math::Vector3 dielectric = Lighting::EvaluateMetallicRoughness(
+        baseColor, 0.0f, 0.5f, normal, view, normal, radiance);
+    const Math::Vector3 metal = Lighting::EvaluateMetallicRoughness(
+        baseColor, 1.0f, 0.85f, normal, view, normal, radiance);
+    const Math::Vector3 polished = Lighting::EvaluateMetallicRoughness(
+        baseColor, 1.0f, 0.15f, normal, view, normal, radiance);
+    const Math::Vector3 rough = Lighting::EvaluateMetallicRoughness(
+        baseColor, 1.0f, 0.85f, normal, view, normal, radiance);
+    assert(dielectric.x > 0.0f && metal.x > 0.0f);
+    assert(dielectric.y > metal.y);
+    assert(polished.x > rough.x);
+
+    const Math::Vector3 brightPoint = Lighting::EvaluatePointLight(
+        baseColor, 0.0f, 0.5f, normal, view, {}, {0.0f, 0.0f, 2.0f},
+        {1.0f, 1.0f, 1.0f}, 12.0f, 10.0f);
+    const Math::Vector3 dimPoint = Lighting::EvaluatePointLight(
+        baseColor, 0.0f, 0.5f, normal, view, {}, {0.0f, 0.0f, 2.0f},
+        {1.0f, 1.0f, 1.0f}, 6.0f, 10.0f);
+    const Math::Vector3 distantPoint = Lighting::EvaluatePointLight(
+        baseColor, 0.0f, 0.5f, normal, view, {}, {0.0f, 0.0f, 5.0f},
+        {1.0f, 1.0f, 1.0f}, 12.0f, 10.0f);
+    assert(brightPoint.x > dimPoint.x && brightPoint.z > dimPoint.z);
+    assert(brightPoint.x > distantPoint.x);
+    const Math::Vector3 displayColor = Lighting::ToneMapReinhardGamma({4.0f, 1.0f, 0.25f});
+    assert(displayColor.x > displayColor.y && displayColor.y > displayColor.z);
+    assert(displayColor.x <= 1.0f && displayColor.z > 0.0f);
 }
 
 void TestGeometry() {
@@ -168,43 +262,378 @@ void TestGeometry() {
     assert(rejectedInvalidIndex);
 }
 
-void TestTouchCameraController() {
+void TestPlanetGeometryAndCoordinates() {
+    using namespace EnginePreview::EngineCore;
+    using Geometry::PlanetSurfaceGenerator;
+
+    const Math::Vector3 equator = PlanetSurfaceGenerator::DirectionFromLatitudeLongitude(0.0f, 0.0f);
+    const Math::Vector3 east = PlanetSurfaceGenerator::DirectionFromLatitudeLongitude(0.0f, 90.0f);
+    const Math::Vector3 northPole = PlanetSurfaceGenerator::DirectionFromLatitudeLongitude(90.0f, 0.0f);
+    assert(NearlyEqual(equator.x, 1.0f) && NearlyEqual(equator.y, 0.0f));
+    assert(NearlyEqual(east.z, 1.0f) && NearlyEqual(east.x, 0.0f));
+    assert(NearlyEqual(northPole.y, 1.0f));
+
+    const auto direction = PlanetSurfaceGenerator::DirectionFromLatitudeLongitude(37.7749f, -122.4194f);
+    const auto coordinates = PlanetSurfaceGenerator::LatitudeLongitudeFromDirection(direction);
+    assert(NearlyEqual(coordinates.latitudeDegrees, 37.7749f, 0.001f));
+    assert(NearlyEqual(coordinates.longitudeDegrees, -122.4194f, 0.001f));
+    const auto zeroDirectionCoordinates = PlanetSurfaceGenerator::LatitudeLongitudeFromDirection({});
+    assert(NearlyEqual(zeroDirectionCoordinates.latitudeDegrees, 0.0f));
+    assert(NearlyEqual(zeroDirectionCoordinates.longitudeDegrees, 0.0f));
+
+    const Geometry::MeshPtr sphere = PlanetSurfaceGenerator::GenerateSphere(2.5f, 32u, 16u);
+    assert(sphere->Vertices().size() == 33u * 17u);
+    assert(sphere->Indices().size() == 32u * 16u * 6u);
+    ValidateGeneratedMesh(sphere);
+    for (const Geometry::Vertex& vertex : sphere->Vertices()) {
+        assert(NearlyEqual(vertex.position.Length(), 2.5f, 0.001f));
+        assert(NearlyEqual(vertex.normal.Length(), 1.0f, 0.001f));
+        assert(vertex.normal.Dot(vertex.position) > 0.0f);
+        assert(vertex.uv.x >= 0.0f && vertex.uv.x <= 1.0f);
+        assert(vertex.uv.y >= 0.0f && vertex.uv.y <= 1.0f);
+    }
+
+    const Geometry::TexturePtr earthTexture =
+        PlanetSurfaceGenerator::CreateProceduralEarthTexture(128u, 64u, 77u);
+    const Geometry::TexturePtr sameEarthTexture =
+        PlanetSurfaceGenerator::CreateProceduralEarthTexture(128u, 64u, 77u);
+    assert(earthTexture->Width() == 128u && earthTexture->Height() == 64u);
+    assert(earthTexture->ColorSpace() == Geometry::TextureColorSpace::SRGB);
+    assert(earthTexture->Pixels() == sameEarthTexture->Pixels());
+    bool hasDeepBlueOcean = false;
+    bool hasGreenLand = false;
+    const auto& pixels = earthTexture->Pixels();
+    for (std::size_t offset = 0; offset < pixels.size(); offset += 4u) {
+        hasDeepBlueOcean = hasDeepBlueOcean || pixels[offset + 2u] > pixels[offset] + 30u;
+        hasGreenLand = hasGreenLand ||
+            (pixels[offset + 1u] > pixels[offset] + 20u &&
+             pixels[offset + 1u] > pixels[offset + 2u] + 10u);
+    }
+    assert(hasDeepBlueOcean && hasGreenLand);
+    for (std::uint32_t y = 0; y < earthTexture->Height(); ++y) {
+        const std::size_t first = static_cast<std::size_t>(y) * earthTexture->Width() * 4u;
+        const std::size_t last = first + (earthTexture->Width() - 1u) * 4u;
+        assert(pixels[first] == pixels[last]);
+        assert(pixels[first + 1u] == pixels[last + 1u]);
+        assert(pixels[first + 2u] == pixels[last + 2u]);
+    }
+}
+
+void TestTerrainHeightmapsAndLod() {
+    using namespace EnginePreview::EngineCore::Geometry;
+    using EnginePreview::EngineCore::Math::Vector3;
+
+    const TerrainHeightmap heightmap = TerrainHeightmap::GenerateProcedural(64u, 64u, 123u);
+    assert(heightmap.Width() == 64u && heightmap.Height() == 64u);
+    assert(NearlyEqual(heightmap.Sample(0.0f, 0.0f), heightmap.Values().front()));
+    assert(NearlyEqual(heightmap.Sample(1.0f, 1.0f), heightmap.Values().back()));
+    const auto [minimum, maximum] = std::minmax_element(heightmap.Values().begin(),
+                                                        heightmap.Values().end());
+    assert(*minimum < 0.30f && *maximum > 0.70f);
+
+    TerrainTileConfig config{};
+    config.width = 6.0f;
+    config.depth = 4.0f;
+    config.elevationScale = 2.3f;
+    config.elevationOffset = -0.15f;
+    config.textureRepeat = 5.0f;
+    config.cellsPerEdge = 20u;
+    config.tileX = 1u;
+    config.tileZ = 2u;
+    config.tilesAcross = 4u;
+    config.tilesDeep = 4u;
+    const MeshPtr tile = TerrainMeshGenerator::GenerateTile(heightmap, config);
+    assert(tile->Vertices().size() == 21u * 21u);
+    assert(tile->Indices().size() == 20u * 20u * 6u);
+    assert(NearlyEqual(tile->Bounds().minimum.x, -3.0f));
+    assert(NearlyEqual(tile->Bounds().maximum.x, 3.0f));
+    assert(NearlyEqual(tile->Bounds().minimum.z, -2.0f));
+    assert(NearlyEqual(tile->Bounds().maximum.z, 2.0f));
+    assert(tile->Bounds().maximum.y - tile->Bounds().minimum.y > 0.5f);
+    TerrainTileConfig rightNeighborConfig = config;
+    rightNeighborConfig.tileX += 1u;
+    const MeshPtr rightNeighbor = TerrainMeshGenerator::GenerateTile(heightmap, rightNeighborConfig);
+    TerrainTileConfig lowerNeighborConfig = config;
+    lowerNeighborConfig.tileZ += 1u;
+    const MeshPtr lowerNeighbor = TerrainMeshGenerator::GenerateTile(heightmap, lowerNeighborConfig);
+    constexpr std::uint32_t seamRow = 10u;
+    const std::size_t rowOffset = static_cast<std::size_t>(seamRow) * (config.cellsPerEdge + 1u);
+    const Vector3 rightSeamA = tile->Vertices()[rowOffset + config.cellsPerEdge].normal;
+    const Vector3 rightSeamB = rightNeighbor->Vertices()[rowOffset].normal;
+    const Vector3 lowerSeamA = tile->Vertices()[
+        static_cast<std::size_t>(config.cellsPerEdge) * (config.cellsPerEdge + 1u) + seamRow].normal;
+    const Vector3 lowerSeamB = lowerNeighbor->Vertices()[seamRow].normal;
+    assert((rightSeamA - rightSeamB).Length() < 0.001f);
+    assert((lowerSeamA - lowerSeamB).Length() < 0.001f);
+    for (std::size_t index = 0; index < tile->Indices().size(); index += 3u) {
+        const Vertex& first = tile->Vertices()[tile->Indices()[index]];
+        const Vertex& second = tile->Vertices()[tile->Indices()[index + 1u]];
+        const Vertex& third = tile->Vertices()[tile->Indices()[index + 2u]];
+        const Vector3 faceNormal = (second.position - first.position).Cross(
+            third.position - first.position);
+        assert(faceNormal.Dot(first.normal + second.normal + third.normal) > 0.0f);
+    }
+    bool hasSlopedNormal = false;
+    for (const Vertex& vertex : tile->Vertices()) {
+        assert(NearlyEqual(vertex.normal.Length(), 1.0f, 0.001f));
+        assert(vertex.normal.y > 0.0f);
+        assert(vertex.uv.x >= 0.0f && vertex.uv.x <= 5.0f);
+        assert(vertex.uv.y >= 0.0f && vertex.uv.y <= 5.0f);
+        hasSlopedNormal = hasSlopedNormal || vertex.normal.y < 0.99f;
+    }
+    assert(hasSlopedNormal);
+
+    const auto lods = TerrainMeshGenerator::GenerateLodMeshes(heightmap, config, {48u, 24u, 12u});
+    assert(lods[0]->Vertices().size() == 49u * 49u);
+    assert(lods[1]->Vertices().size() == 25u * 25u);
+    assert(lods[2]->Vertices().size() == 13u * 13u);
+    assert(lods[0]->Indices().size() > lods[1]->Indices().size());
+    assert(lods[1]->Indices().size() > lods[2]->Indices().size());
+    constexpr std::array<float, 2> thresholds{10.0f, 18.0f};
+    assert(TerrainMeshGenerator::SelectLodLevel(0.0f, thresholds) == 0u);
+    assert(TerrainMeshGenerator::SelectLodLevel(9.99f, thresholds) == 0u);
+    assert(TerrainMeshGenerator::SelectLodLevel(10.0f, thresholds) == 1u);
+    assert(TerrainMeshGenerator::SelectLodLevel(17.99f, thresholds) == 1u);
+    assert(TerrainMeshGenerator::SelectLodLevel(18.0f, thresholds) == 2u);
+    assert(TerrainMeshGenerator::SelectLodLevel(
+        std::numeric_limits<float>::infinity(), thresholds) == 2u);
+
+    const TexturePtr terrainTexture = TerrainMeshGenerator::CreateProceduralTerrainTexture(32u, 32u);
+    assert(terrainTexture->Width() == 32u && terrainTexture->Height() == 32u);
+    assert(terrainTexture->ColorSpace() == TextureColorSpace::SRGB);
+    const auto& terrainPixels = terrainTexture->Pixels();
+    for (std::uint32_t y = 0; y < terrainTexture->Height(); ++y) {
+        const std::size_t first = static_cast<std::size_t>(y) * terrainTexture->Width() * 4u;
+        const std::size_t last = first + (terrainTexture->Width() - 1u) * 4u;
+        for (std::size_t channel = 0; channel < 3u; ++channel) {
+            assert(terrainPixels[first + channel] == terrainPixels[last + channel]);
+        }
+    }
+    for (std::uint32_t x = 0; x < terrainTexture->Width(); ++x) {
+        const std::size_t first = static_cast<std::size_t>(x) * 4u;
+        const std::size_t last = (static_cast<std::size_t>(terrainTexture->Height() - 1u) *
+                                  terrainTexture->Width() + x) * 4u;
+        for (std::size_t channel = 0; channel < 3u; ++channel) {
+            assert(terrainPixels[first + channel] == terrainPixels[last + channel]);
+        }
+    }
+}
+
+void TestPreviewOverlayLayout() {
+    using EnginePreview::Graphics::Vulkan::CalculatePreviewOverlayLayout;
+    using EnginePreview::Graphics::Vulkan::kCameraControlRows;
+    using EnginePreview::Graphics::Vulkan::kMaterialControlRows;
+    using EnginePreview::Graphics::Vulkan::kOverlayMaximumLines;
+    using EnginePreview::Graphics::Vulkan::kOverlayTextMargin;
+
+    const auto compact = CalculatePreviewOverlayLayout(320u, 240u);
+    assert(compact.scale == 1u);
+    assert(compact.controlWidth == 52u);
+    assert(compact.cameraPanelY + compact.cameraPanelHeight + 6u <= compact.materialPanelY);
+    assert(compact.materialPanelY + compact.materialPanelHeight + kOverlayTextMargin <= 240u);
+    assert(compact.cameraPanelY > kOverlayTextMargin + kOverlayMaximumLines * 6u * compact.scale);
+    assert(compact.cameraPanelHeight == kCameraControlRows * 6u * compact.scale);
+    assert(compact.materialPanelHeight == kMaterialControlRows * 6u * compact.scale);
+
+    const auto highDensity = CalculatePreviewOverlayLayout(1080u, 1920u);
+    assert(highDensity.scale == 3u);
+    assert(highDensity.controlWidth == 156u);
+    assert(highDensity.cameraPanelY + highDensity.cameraPanelHeight < highDensity.materialPanelY);
+    assert(highDensity.materialPanelY + highDensity.materialPanelHeight +
+               kOverlayTextMargin <= 1920u);
+}
+
+void TestCameraProjectionAndMultipleCameras() {
     using EnginePreview::EngineCore::Math::Matrix4;
     using EnginePreview::EngineCore::Scene::Camera;
+    using EnginePreview::EngineCore::Scene::ProjectionType;
+    using EnginePreview::EngineCore::Scene::SceneManager;
+
+    Camera camera;
+    assert(camera.Projection() == ProjectionType::Perspective);
+    assert(NearlyEqual(camera.VerticalFieldOfViewDegrees(), 60.0f));
+    camera.SetAspectRatio(2.0f);
+    const Matrix4 perspective = camera.ProjectionMatrix();
+    const float focalLength = 1.0f / std::tan(60.0f * 0.5f * 3.14159265358979323846f / 180.0f);
+    assert(NearlyEqual(perspective(0, 0), focalLength * 0.5f));
+    assert(NearlyEqual(perspective(1, 1), -focalLength));
+    assert(NearlyEqual(perspective(2, 2), 100.0f / (0.1f - 100.0f)));
+    assert(NearlyEqual(perspective(2, 3), (100.0f * 0.1f) / (0.1f - 100.0f)));
+    assert(NearlyEqual(perspective(3, 2), -1.0f));
+    assert(camera.SetVerticalFieldOfViewDegrees(90.0f));
+    assert(!camera.SetVerticalFieldOfViewDegrees(180.0f));
+    assert(camera.SetClippingPlanes(0.5f, 50.0f));
+    assert(!camera.SetClippingPlanes(50.0f, 0.5f));
+    assert(NearlyEqual(camera.NearPlane(), 0.5f));
+    assert(NearlyEqual(camera.FarPlane(), 50.0f));
+
+    camera.SetProjection(ProjectionType::Orthographic);
+    assert(camera.SetOrthographicHeight(10.0f));
+    assert(!camera.SetOrthographicHeight(0.0f));
+    const Matrix4 orthographic = camera.ProjectionMatrix();
+    assert(NearlyEqual(orthographic(0, 0), 0.1f));
+    assert(NearlyEqual(orthographic(1, 1), -0.2f));
+    assert(NearlyEqual(orthographic(2, 2), 1.0f / (0.5f - 50.0f)));
+    assert(NearlyEqual(orthographic(2, 3), 0.5f / (0.5f - 50.0f)));
+    assert(NearlyEqual(orthographic(3, 3), 1.0f));
+
+    const Camera::State saved = camera.CaptureState();
+    camera.SetProjection(ProjectionType::Perspective);
+    camera.SetVerticalFieldOfViewDegrees(45.0f);
+    camera.SetOrbitTarget({2.0f, 1.0f, 0.0f});
+    camera.RestoreState(saved);
+    assert(camera.Projection() == ProjectionType::Orthographic);
+    assert(NearlyEqual(camera.OrthographicHeight(), 10.0f));
+    assert(NearlyEqual(camera.VerticalFieldOfViewDegrees(), 90.0f));
+    assert(NearlyEqual(camera.NearPlane(), 0.5f) && NearlyEqual(camera.FarPlane(), 50.0f));
+
+    camera.FocusOn({4.0f, 2.0f, -3.0f}, 6.0f);
+    const EnginePreview::EngineCore::Math::Vector3 targetInView =
+        camera.ViewMatrix().TransformPoint({4.0f, 2.0f, -3.0f});
+    assert(NearlyEqual(targetInView.x, 0.0f, 0.001f));
+    assert(NearlyEqual(targetInView.y, 0.0f, 0.001f));
+    assert(NearlyEqual(targetInView.z, -6.0f, 0.001f));
+
+    SceneManager scenes;
+    auto& scene = scenes.CreateScene("Multiple Cameras");
+    assert(scene.CameraCount() == 1u && scene.ActiveCameraIndex() == 0u);
+    Camera* const secondCamera = scene.AddCamera();
+    assert(secondCamera != nullptr && scene.CameraCount() == 2u);
+    secondCamera->SetProjection(ProjectionType::Orthographic);
+    assert(scene.SetActiveCamera(1u));
+    assert(&scene.ActiveCamera() == secondCamera);
+    assert(!scene.SetActiveCamera(scene.CameraCount()));
+    assert(scene.AddCamera() != nullptr);
+    assert(scene.AddCamera() != nullptr);
+    assert(scene.CameraCount() == EnginePreview::EngineCore::Scene::Scene::kMaximumCameraCount);
+    assert(scene.AddCamera() == nullptr);
+    assert(scene.SetActiveCamera(0u));
+}
+
+void TestTouchCameraController() {
+    using EnginePreview::EngineCore::Math::Matrix4;
+    using EnginePreview::EngineCore::Math::Vector3;
+    using EnginePreview::EngineCore::Scene::Camera;
+    using EnginePreview::EngineCore::Scene::CameraNavigationMode;
     using EnginePreview::EngineCore::Scene::CameraTouchController;
+    using EnginePreview::EngineCore::Scene::ProjectionType;
 
     Camera camera;
     CameraTouchController controller;
     const Matrix4 initialView = camera.ViewMatrix();
-    controller.PointerMove(camera, -1, {50.0f, 50.0f});
+    controller.PointerMove(-1, {50.0f, 50.0f});
     assert(MatrixNearlyEqual(initialView, camera.ViewMatrix()));
     controller.PointerDown(4, {100.0f, 100.0f});
     assert(controller.IsActive() && !controller.IsPinching());
-    controller.PointerMove(camera, 4, {150.0f, 120.0f});
-    assert(!MatrixNearlyEqual(initialView, camera.ViewMatrix()));
+    controller.PointerMove(4, {150.0f, 120.0f});
+    assert(MatrixNearlyEqual(initialView, camera.ViewMatrix()));
+    controller.Update(camera, 1.0 / 60.0);
+    const Matrix4 afterFirstSmoothStep = camera.ViewMatrix();
+    assert(!MatrixNearlyEqual(initialView, afterFirstSmoothStep));
+    AdvanceCameraController(controller, camera);
+    assert(!MatrixNearlyEqual(afterFirstSmoothStep, camera.ViewMatrix()));
 
     controller.PointerDown(9, {250.0f, 120.0f});
     assert(controller.IsPinching());
     const float initialDistance = camera.OrbitDistance();
-    controller.PointerMove(camera, 9, {310.0f, 120.0f});
+    const Vector3 initialTarget = camera.OrbitTarget();
+    controller.PointerMove(9, {310.0f, 120.0f});
+    assert(NearlyEqual(camera.OrbitDistance(), initialDistance));
+    AdvanceCameraController(controller, camera);
     assert(camera.OrbitDistance() < initialDistance);
+    assert(!NearlyEqual(camera.OrbitTarget().x, initialTarget.x));
     const float afterPinch = camera.OrbitDistance();
-    controller.PointerMove(camera, 4, {130.0f, 120.0f});
+    controller.PointerMove(4, {130.0f, 120.0f});
+    AdvanceCameraController(controller, camera);
     assert(camera.OrbitDistance() < afterPinch);
 
     controller.PointerUp(4);
     assert(controller.IsActive() && !controller.IsPinching());
     assert(controller.PrimaryPointerId() == 9);
     const Matrix4 beforeOneFingerDrag = camera.ViewMatrix();
-    controller.PointerMove(camera, 9, {320.0f, 160.0f});
+    controller.PointerMove(9, {320.0f, 160.0f});
+    AdvanceCameraController(controller, camera);
     assert(!MatrixNearlyEqual(beforeOneFingerDrag, camera.ViewMatrix()));
     controller.PointerUp(9);
     assert(!controller.IsActive());
 
+    const float distanceBeforeButtonZoom = camera.OrbitDistance();
+    controller.RequestZoomStep(1.0f);
+    AdvanceCameraController(controller, camera);
+    assert(camera.OrbitDistance() < distanceBeforeButtonZoom);
     camera.Zoom(-100.0f);
     assert(NearlyEqual(camera.OrbitDistance(), 0.25f));
     camera.Zoom(500.0f);
     assert(NearlyEqual(camera.OrbitDistance(), 100.0f));
+
+    controller.SetSensitivity(100.0f);
+    assert(NearlyEqual(controller.Sensitivity(), 3.0f));
+    controller.AdjustSensitivity(-0.5f);
+    assert(NearlyEqual(controller.Sensitivity(), 2.5f));
+    controller.SetSensitivity(0.1f);
+    assert(NearlyEqual(controller.Sensitivity(), 0.25f));
+    controller.SetMovementSpeed(100.0f);
+    assert(NearlyEqual(controller.MovementSpeed(), 20.0f));
+    controller.AdjustMovementSpeed(-1.0f);
+    assert(NearlyEqual(controller.MovementSpeed(), 19.0f));
+    controller.SetMovementSpeed(4.0f);
+    controller.SetSensitivity(1.0f);
+
+    controller.Reset();
+    controller.SetNavigationMode(CameraNavigationMode::FreeFly);
+    Camera freeCamera;
+    const Vector3 initialPosition = freeCamera.GetTransform().Position();
+    const Vector3 initialForward = freeCamera.Forward();
+    controller.PointerDown(1, {100.0f, 100.0f});
+    controller.PointerMove(1, {150.0f, 125.0f});
+    assert(freeCamera.GetTransform().Position() == initialPosition);
+    AdvanceCameraController(controller, freeCamera);
+    assert(freeCamera.Forward() != initialForward);
+    assert(freeCamera.GetTransform().Position() == initialPosition);
+
+    controller.PointerDown(2, {250.0f, 125.0f});
+    const Vector3 positionBeforeTwoFingerGesture = freeCamera.GetTransform().Position();
+    const Vector3 forwardBeforeTwoFingerGesture = freeCamera.Forward();
+    controller.PointerMove(2, {320.0f, 125.0f});
+    AdvanceCameraController(controller, freeCamera);
+    const Vector3 freeFlyTranslation = freeCamera.GetTransform().Position() - positionBeforeTwoFingerGesture;
+    assert(freeFlyTranslation.Length() > 0.1f);
+    assert(freeFlyTranslation.Dot(forwardBeforeTwoFingerGesture) > 0.1f);
+
+    controller.SetNavigationMode(CameraNavigationMode::FirstPerson);
+    assert(controller.NavigationMode() == CameraNavigationMode::FirstPerson);
+    const float positionBeforeLook = freeCamera.GetTransform().Position().Length();
+    controller.PointerDown(3, {200.0f, 150.0f});
+    controller.PointerMove(3, {200.0f, 500.0f});
+    AdvanceCameraController(controller, freeCamera);
+    assert(std::abs(freeCamera.Forward().y) <= std::sin(1.50f) + 1.0e-4f);
+    assert(NearlyEqual(freeCamera.GetTransform().Position().Length(), positionBeforeLook));
+
+    const Vector3 positionBeforeOrbitReentry = freeCamera.GetTransform().Position();
+    const float orbitDistanceBeforeReentry = freeCamera.OrbitDistance();
+    const Vector3 targetBeforeReentry = positionBeforeOrbitReentry +
+                                        freeCamera.Forward() * orbitDistanceBeforeReentry;
+    controller.SetNavigationMode(CameraNavigationMode::Orbit, freeCamera);
+    assert((freeCamera.GetTransform().Position() - positionBeforeOrbitReentry).Length() < 0.001f);
+    assert(NearlyEqual(freeCamera.OrbitDistance(), orbitDistanceBeforeReentry));
+    const Vector3 rebasedTargetInView = freeCamera.ViewMatrix().TransformPoint(targetBeforeReentry);
+    assert(NearlyEqual(rebasedTargetInView.x, 0.0f, 0.001f));
+    assert(NearlyEqual(rebasedTargetInView.y, 0.0f, 0.001f));
+    assert(NearlyEqual(rebasedTargetInView.z, -orbitDistanceBeforeReentry, 0.001f));
+
+    controller.Reset();
+    controller.SetNavigationMode(CameraNavigationMode::Orbit);
+    Camera orthographicCamera;
+    orthographicCamera.SetProjection(ProjectionType::Orthographic);
+    orthographicCamera.SetOrthographicHeight(10.0f);
+    const float initialOrthoHeight = orthographicCamera.OrthographicHeight();
+    const float initialOrthoDistance = orthographicCamera.OrbitDistance();
+    controller.PointerDown(5, {100.0f, 100.0f});
+    controller.PointerDown(6, {200.0f, 100.0f});
+    controller.PointerMove(6, {260.0f, 100.0f});
+    AdvanceCameraController(controller, orthographicCamera);
+    assert(orthographicCamera.OrthographicHeight() < initialOrthoHeight);
+    assert(NearlyEqual(orthographicCamera.OrbitDistance(), initialOrthoDistance));
 }
 
 }  // namespace
@@ -212,7 +641,12 @@ void TestTouchCameraController() {
 int main() {
     using namespace EnginePreview::EngineCore;
 
+    TestPbrLightingAndResources();
     TestGeometry();
+    TestPlanetGeometryAndCoordinates();
+    TestTerrainHeightmapsAndLod();
+    TestPreviewOverlayLayout();
+    TestCameraProjectionAndMultipleCameras();
     TestTouchCameraController();
 
     const Math::Vector2 point2{3.0f, 4.0f};
@@ -255,9 +689,20 @@ int main() {
     child->SetMesh(sharedCubeMesh);
     grandchild->SetMesh(sharedCubeMesh);
     child->SetMaterial(Geometry::Material({0.85f, 0.3f, 0.2f}, 0.75f));
-    assert(child->MeshResource() == grandchild->MeshResource());
     assert(NearlyEqual(child->GetMaterial().baseColor.x, 0.85f));
     assert(NearlyEqual(child->GetMaterial().opacity, 0.75f));
+    auto sharedSceneMaterial = std::make_shared<Geometry::Material>(
+        Geometry::Material({0.85f, 0.3f, 0.2f}, 0.75f));
+    sharedSceneMaterial->metallic = 0.4f;
+    sharedSceneMaterial->roughness = 0.62f;
+    child->SetMaterial(sharedSceneMaterial);
+    grandchild->SetMaterial(sharedSceneMaterial);
+    assert(child->MeshResource() == grandchild->MeshResource());
+    assert(child->GetMaterialResource() == grandchild->GetMaterialResource());
+    assert(NearlyEqual(child->GetMaterial().baseColor.x, 0.85f));
+    assert(NearlyEqual(child->GetMaterial().opacity, 0.75f));
+    child->GetMaterial().roughness = 0.31f;
+    assert(NearlyEqual(grandchild->GetMaterial().roughness, 0.31f));
     graph.UpdateWorldTransforms();
     const Math::Vector3 childWorld = child->WorldMatrix().TransformPoint({});
     const Math::Vector3 grandchildWorld = grandchild->WorldMatrix().TransformPoint({});

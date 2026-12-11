@@ -36,8 +36,11 @@ public:
 
     const Geometry::MeshPtr& MeshResource() const noexcept { return mesh_; }
     void SetMesh(Geometry::MeshPtr mesh) noexcept { mesh_ = std::move(mesh); }
-    const Geometry::Material& GetMaterial() const noexcept { return material_; }
-    void SetMaterial(const Geometry::Material& material) noexcept { material_ = material; }
+    Geometry::Material& GetMaterial() noexcept { return *material_; }
+    const Geometry::Material& GetMaterial() const noexcept { return *material_; }
+    const Geometry::MaterialPtr& GetMaterialResource() const noexcept { return material_; }
+    void SetMaterial(const Geometry::Material& material);
+    void SetMaterial(Geometry::MaterialPtr material) noexcept;
 
     SceneObject* Parent() noexcept { return parent_; }
     const SceneObject* Parent() const noexcept { return parent_; }
@@ -46,7 +49,7 @@ public:
 private:
     friend class SceneGraph;
 
-    explicit SceneObject(std::string name) noexcept;
+    explicit SceneObject(std::string name);
 
     SceneObjectId id_ = 0;
     std::string name_;
@@ -54,7 +57,7 @@ private:
     bool activeInHierarchy_ = true;
     Transform::Transform transform_{};
     Geometry::MeshPtr mesh_{};
-    Geometry::Material material_{};
+    Geometry::MaterialPtr material_ = std::make_shared<Geometry::Material>();
     SceneObject* parent_ = nullptr;
     std::vector<SceneObject*> children_;
 };

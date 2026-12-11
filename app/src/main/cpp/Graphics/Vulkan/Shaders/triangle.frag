@@ -8,7 +8,9 @@ layout(push_constant) uniform OverlayData {
     uint textScale;
     uint lineCount;
     uint charactersPerLine;
-    uint packedText[20];
+    uint originX;
+    uint originY;
+    uint packedText[26];
 } pushData;
 
 uint GlyphBits(uint character) {
@@ -49,9 +51,11 @@ uint GlyphBits(uint character) {
         case 55u: return 0x24a7u; // 7
         case 56u: return 0x2aaau; // 8
         case 57u: return 0x39aau; // 9
-        case 46u: return 0x2000u; // .
-        case 58u: return 0x0410u; // :
+        case 43u: return 0x25d2u; // +
         case 45u: return 0x01c0u; // -
+        case 46u: return 0x2000u; // .
+        case 47u: return 0x12a4u; // /
+        case 58u: return 0x0410u; // :
         default: return 0u;
     }
 }
@@ -69,8 +73,8 @@ void main() {
     }
 
     int scale = int(max(pushData.textScale, 1u));
-    int localX = int(gl_FragCoord.x) - 12;
-    int localY = int(gl_FragCoord.y) - 12;
+    int localX = int(gl_FragCoord.x) - int(pushData.originX);
+    int localY = int(gl_FragCoord.y) - int(pushData.originY);
     int cellWidth = 4 * scale;
     int cellHeight = 6 * scale;
     int line = localY / cellHeight;
