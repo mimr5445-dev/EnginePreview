@@ -4,7 +4,9 @@
 #include "Core/RenderSettings.h"
 #include "Engine/Core/Engine.h"
 #include "Engine/Core/Logger/Logger.h"
+#include "Engine/Geometry/PlanetSurface.h"
 #include "Engine/Geometry/PrimitiveGenerator.h"
+#include "Engine/Geometry/Terrain.h"
 #include "Engine/Geometry/Texture2D.h"
 #include "Engine/Lighting/SceneLighting.h"
 #include "Engine/Scene/CameraTouchController.h"
@@ -41,6 +43,10 @@ using EnginePreview::EngineCore::Scene::Camera;
 using EnginePreview::EngineCore::Scene::CameraNavigationMode;
 using EnginePreview::EngineCore::Geometry::Material;
 using EnginePreview::EngineCore::Geometry::MaterialPtr;
+using EnginePreview::EngineCore::Geometry::MeshPtr;
+using EnginePreview::EngineCore::Geometry::PlanetSurfaceGenerator;
+using EnginePreview::EngineCore::Geometry::TerrainHeightmap;
+using EnginePreview::EngineCore::Geometry::TerrainMeshGenerator;
 using EnginePreview::EngineCore::Geometry::Texture2D;
 using EnginePreview::EngineCore::Geometry::TextureColorSpace;
 using EnginePreview::EngineCore::Geometry::TexturePtr;
@@ -51,18 +57,35 @@ using EnginePreview::EngineCore::Logging::Logger;
 using EnginePreview::EngineCore::Scene::Scene;
 using EnginePreview::EngineCore::Scene::SceneObject;
 
+constexpr std::size_t kPreviewSceneCount = 3;
+constexpr std::size_t kMaterialPreviewScene = 0;
+constexpr std::size_t kEarthPreviewScene = 1;
+constexpr std::size_t kTerrainPreviewScene = 2;
+
 struct ActivityState {
     Engine engine{};
+    std::array<Scene*, kPreviewSceneCount> previewScenes{};
     Scene* previewScene = nullptr;
+    std::size_t activePreviewSceneIndex = kEarthPreviewScene;
     EnginePreview::EngineCore::Scene::SceneObjectId previewCubeId = 0;
     std::array<EnginePreview::EngineCore::Scene::SceneObjectId, 3> previewObjectIds{};
-    std::array<EnginePreview::EngineCore::Scene::Camera::State,
-               EnginePreview::EngineCore::Scene::Scene::kMaximumCameraCount> cameraHomes{};
-    std::size_t cameraHomeCount = 0;
+    EnginePreview::EngineCore::Scene::SceneObjectId earthObjectId = 0;
+    EnginePreview::EngineCore::Scene::SceneObjectId earthAtmosphereId = 0;
+    EnginePreview::EngineCore::Scene::SceneObjectId terrainObjectId = 0;
+    std::array<std::array<EnginePreview::EngineCore::Scene::Camera::State,
+                          EnginePreview::EngineCore::Scene::Scene::kMaximumCameraCount>,
+               kPreviewSceneCount> cameraHomes{};
+    std::array<std::size_t, kPreviewSceneCount> cameraHomeCounts{};
     std::array<MaterialPtr, 3> previewMaterials{};
+    std::array<MaterialPtr, 3> earthMaterials{};
+    std::array<MaterialPtr, 3> terrainMaterials{};
+    std::array<MeshPtr, 3> terrainLodMeshes{};
+    std::size_t terrainLodLevel = 0;
+    bool terrainLodSelected = false;
     std::size_t selectedMaterialIndex = 0;
     std::int32_t controlPanelPointerId = -1;
     float cubeRotationRadians = 0.0f;
+    float earthRotationRadians = 0.0f;
     float animationTimeSeconds = 0.0f;
     EnginePreview::EngineCore::Scene::CameraTouchController cameraTouchController{};
     Core::RenderSettings renderSettings{};
@@ -73,6 +96,7 @@ struct ActivityState {
     bool swapchainRecreatePending = false;
     bool vulkanInitializationPending = false;
     std::chrono::steady_clock::time_point nextFallbackRefresh{};
+    std::chrono::steady_clock::time_point nextMetricsLog{};
     std::string fallbackHeadline = "VULKAN UNAVAILABLE";
     std::string fallbackDetail = "CHECK DEVICE SUPPORT";
 };
@@ -160,13 +184,77 @@ bool IsControlPanelPoint(const android_app* app, float x, float y) noexcept {
     return HitControlPanel(app, x, y).panel != ControlPanelKind::None;
 }
 
-bool SelectedPreviewObjectPosition(const ActivityState& state,
-                                   EnginePreview::EngineCore::Math::Vector3& position) noexcept {
-    if (state.previewScene == nullptr || state.selectedMaterialIndex >= state.previewObjectIds.size()) {
+std::array<MaterialPtr, 3>& ActiveMaterials(ActivityState& state) noexcept {
+    if (state.activePreviewSceneIndex == kEarthPreviewScene) {
+        return state.earthMaterials;
+    }
+    if (state.activePreviewSceneIndex == kTerrainPreviewScene) {
+        return state.terrainMaterials;
+    }
+    return state.previewMaterials;
+}
+
+const std::array<MaterialPtr, 3>& ActiveMaterials(const ActivityState& state) noexcept {
+    if (state.activePreviewSceneIndex == kEarthPreviewScene) {
+        return state.earthMaterials;
+    }
+    if (state.activePreviewSceneIndex == kTerrainPreviewScene) {
+        return state.terrainMaterials;
+    }
+    return state.previewMaterials;
+}
+
+std::size_t ActiveMaterialCount(const ActivityState& state) noexcept {
+    if (state.activePreviewSceneIndex == kMaterialPreviewScene) {
+        return state.previewMaterials.size();
+    }
+    return 1u;
+}
+
+bool ActivatePreviewScene(ActivityState& state, std::size_t index) noexcept {
+    if (index >= state.previewScenes.size() || state.previewScenes[index] == nullptr ||
+        !state.engine.Scenes().ActivateScene(state.previewScenes[index]->Id())) {
         return false;
     }
-    const SceneObject* const object = state.previewScene->Graph().FindObject(
-        state.previewObjectIds[state.selectedMaterialIndex]);
+    state.activePreviewSceneIndex = index;
+    state.previewScene = state.previewScenes[index];
+    state.selectedMaterialIndex = 0;
+    state.cameraTouchController.SetNavigationMode(CameraNavigationMode::Orbit);
+    state.terrainLodSelected = false;
+    return true;
+}
+
+void CaptureCameraHomes(ActivityState& state, std::size_t sceneIndex, Scene& scene) noexcept {
+    if (sceneIndex >= state.cameraHomes.size()) {
+        return;
+    }
+    state.cameraHomeCounts[sceneIndex] = std::min(scene.CameraCount(),
+        state.cameraHomes[sceneIndex].size());
+    for (std::size_t index = 0; index < state.cameraHomeCounts[sceneIndex]; ++index) {
+        const Camera* const camera = scene.CameraAt(index);
+        if (camera != nullptr) {
+            state.cameraHomes[sceneIndex][index] = camera->CaptureState();
+        }
+    }
+}
+
+bool SelectedPreviewObjectPosition(const ActivityState& state,
+                                   EnginePreview::EngineCore::Math::Vector3& position) noexcept {
+    if (state.previewScene == nullptr) {
+        return false;
+    }
+    EnginePreview::EngineCore::Scene::SceneObjectId objectId = 0;
+    if (state.activePreviewSceneIndex == kMaterialPreviewScene) {
+        if (state.selectedMaterialIndex >= state.previewObjectIds.size()) {
+            return false;
+        }
+        objectId = state.previewObjectIds[state.selectedMaterialIndex];
+    } else if (state.activePreviewSceneIndex == kEarthPreviewScene) {
+        objectId = state.earthObjectId;
+    } else if (state.activePreviewSceneIndex == kTerrainPreviewScene) {
+        objectId = state.terrainObjectId;
+    }
+    const SceneObject* const object = state.previewScene->Graph().FindObject(objectId);
     if (object == nullptr || !object->IsActiveInHierarchy()) {
         return false;
     }
@@ -185,10 +273,13 @@ void FocusSelectedPreviewObject(ActivityState& state) noexcept {
     Camera& camera = state.previewScene->ActiveCamera();
     state.cameraTouchController.SetNavigationMode(CameraNavigationMode::Orbit);
     if (camera.Projection() == EnginePreview::EngineCore::Scene::ProjectionType::Orthographic) {
-        camera.SetOrthographicHeight(5.0f);
+        const float height = state.activePreviewSceneIndex == kTerrainPreviewScene ? 8.0f : 5.0f;
+        camera.SetOrthographicHeight(height);
         camera.FocusOn(position, camera.OrbitDistance());
     } else {
-        camera.FocusOn(position, 4.8f);
+        const float distance = state.activePreviewSceneIndex == kEarthPreviewScene ? 5.8f
+            : (state.activePreviewSceneIndex == kTerrainPreviewScene ? 8.0f : 4.8f);
+        camera.FocusOn(position, distance);
     }
 }
 
@@ -197,13 +288,15 @@ void ResetPreviewView(ActivityState& state) noexcept {
         return;
     }
     Scene& scene = *state.previewScene;
-    for (std::size_t index = 0; index < state.cameraHomeCount; ++index) {
+    const std::size_t sceneIndex = state.activePreviewSceneIndex;
+    for (std::size_t index = 0; index < state.cameraHomeCounts[sceneIndex]; ++index) {
         Camera* const camera = scene.CameraAt(index);
         if (camera != nullptr) {
-            camera->RestoreState(state.cameraHomes[index]);
+            camera->RestoreState(state.cameraHomes[sceneIndex][index]);
         }
     }
     scene.SetActiveCamera(0);
+    state.selectedMaterialIndex = 0;
     state.cameraTouchController.SetNavigationMode(CameraNavigationMode::Orbit);
     state.cameraTouchController.SetSensitivity(1.0f);
     state.cameraTouchController.SetMovementSpeed(4.0f);
@@ -218,17 +311,21 @@ void ApplyControlPanelTap(ActivityState& state, const android_app* app,
     }
     const bool increase = hit.rightHalf;
     if (hit.panel == ControlPanelKind::Material) {
+        const std::size_t materialCount = ActiveMaterialCount(state);
         if (hit.row == 0u) {
-            constexpr std::size_t materialCount = 3;
-            state.selectedMaterialIndex = increase
-                ? (state.selectedMaterialIndex + 1u) % materialCount
-                : (state.selectedMaterialIndex + materialCount - 1u) % materialCount;
+            if (materialCount > 1u) {
+                state.selectedMaterialIndex = increase
+                    ? (state.selectedMaterialIndex + 1u) % materialCount
+                    : (state.selectedMaterialIndex + materialCount - 1u) % materialCount;
+            }
             return;
         }
-        if (state.selectedMaterialIndex >= state.previewMaterials.size()) {
+        std::array<MaterialPtr, 3>& materials = ActiveMaterials(state);
+        if (state.selectedMaterialIndex >= materialCount ||
+            state.selectedMaterialIndex >= materials.size()) {
             return;
         }
-        MaterialPtr& selected = state.previewMaterials[state.selectedMaterialIndex];
+        MaterialPtr& selected = materials[state.selectedMaterialIndex];
         if (selected == nullptr) {
             return;
         }
@@ -247,6 +344,13 @@ void ApplyControlPanelTap(ActivityState& state, const android_app* app,
     Scene& scene = *state.previewScene;
     switch (hit.row) {
         case 0u: {
+            const std::size_t next = increase
+                ? (state.activePreviewSceneIndex + 1u) % kPreviewSceneCount
+                : (state.activePreviewSceneIndex + kPreviewSceneCount - 1u) % kPreviewSceneCount;
+            ActivatePreviewScene(state, next);
+            break;
+        }
+        case 1u: {
             constexpr std::array<CameraNavigationMode, 3> modes{
                 CameraNavigationMode::Orbit,
                 CameraNavigationMode::FreeFly,
@@ -270,7 +374,7 @@ void ApplyControlPanelTap(ActivityState& state, const android_app* app,
             }
             break;
         }
-        case 1u: {
+        case 2u: {
             const std::size_t cameraCount = scene.CameraCount();
             if (cameraCount > 1u) {
                 const std::size_t current = scene.ActiveCameraIndex();
@@ -281,16 +385,16 @@ void ApplyControlPanelTap(ActivityState& state, const android_app* app,
             }
             break;
         }
-        case 2u:
+        case 3u:
             state.cameraTouchController.RequestZoomStep(increase ? 1.0f : -1.0f);
             break;
-        case 3u:
+        case 4u:
             state.cameraTouchController.AdjustSensitivity(increase ? 0.25f : -0.25f);
             break;
-        case 4u:
+        case 5u:
             state.cameraTouchController.AdjustMovementSpeed(increase ? 0.5f : -0.5f);
             break;
-        case 5u:
+        case 6u:
             if (increase) {
                 ResetPreviewView(state);
             } else {
@@ -365,6 +469,7 @@ bool InitializePreviewScene(ActivityState& state) {
     using EnginePreview::EngineCore::Lighting::SpotLight;
 
     Scene& scene = state.engine.Scenes().CreateScene("PBR Material Preview");
+    state.previewScenes[kMaterialPreviewScene] = &scene;
     SceneObject* const root = scene.Graph().AddObject("Scene Root");
     if (root == nullptr) {
         return false;
@@ -440,7 +545,6 @@ bool InitializePreviewScene(ActivityState& state) {
     lights.AddSpotLight({{-2.1f, 2.4f, 2.6f}, {0.36f, -0.66f, -0.70f},
                          {1.0f, 0.42f, 0.20f}, 15.0f, 8.0f, 17.0f, 29.0f});
 
-    state.previewScene = &scene;
     state.previewCubeId = metalCube->Id();
     state.previewObjectIds = {goldSphere->Id(), stoneSphere->Id(), metalCube->Id()};
     Camera& perspectiveCamera = scene.ActiveCamera();
@@ -460,13 +564,7 @@ bool InitializePreviewScene(ActivityState& state) {
     orthographicCamera->SetOrbitTarget({0.0f, -0.16f, 0.0f});
     orthographicCamera->SetOrbitDistance(12.0f);
 
-    state.cameraHomeCount = scene.CameraCount();
-    for (std::size_t index = 0; index < state.cameraHomeCount; ++index) {
-        const Camera* const camera = scene.CameraAt(index);
-        if (camera != nullptr) {
-            state.cameraHomes[index] = camera->CaptureState();
-        }
-    }
+    CaptureCameraHomes(state, kMaterialPreviewScene, scene);
     scene.SetUpdateCallback([](Scene& updatedScene, double deltaSeconds, void* context) noexcept {
         auto* const activity = static_cast<ActivityState*>(context);
         if (activity == nullptr) {
@@ -495,21 +593,185 @@ bool InitializePreviewScene(ActivityState& state) {
             point.position.z = 2.1f + 0.3f * std::cos(activity->animationTimeSeconds);
         }
     }, &state);
-    return state.engine.Scenes().ActivateScene(scene.Id());
+    return true;
+}
+
+bool InitializeEarthScene(ActivityState& state) {
+    using EnginePreview::EngineCore::Lighting::DirectionalLight;
+
+    Scene& scene = state.engine.Scenes().CreateScene("Earth Planet Preview");
+    state.previewScenes[kEarthPreviewScene] = &scene;
+    SceneObject* const earth = scene.Graph().AddObject("Procedural Earth");
+    SceneObject* const atmosphere = scene.Graph().AddObject("Blue Atmosphere");
+    if (earth == nullptr || atmosphere == nullptr) {
+        return false;
+    }
+
+    MaterialPtr earthMaterial = std::make_shared<Material>();
+    earthMaterial->baseColorTexture = PlanetSurfaceGenerator::CreateProceduralEarthTexture(256u, 128u);
+    earthMaterial->metallic = 0.02f;
+    earthMaterial->roughness = 0.62f;
+    earth->SetMesh(PlanetSurfaceGenerator::GenerateSphere(2.0f, 48u, 24u));
+    earth->SetMaterial(earthMaterial);
+
+    MaterialPtr atmosphereMaterial = std::make_shared<Material>(
+        EnginePreview::EngineCore::Math::Vector3{0.045f, 0.20f, 0.72f}, 0.62f);
+    atmosphereMaterial->atmosphere = true;
+    atmosphereMaterial->roughness = 1.0f;
+    atmosphere->SetMesh(PlanetSurfaceGenerator::GenerateSphere(2.085f, 48u, 24u));
+    atmosphere->SetMaterial(atmosphereMaterial);
+    state.earthObjectId = earth->Id();
+    state.earthAtmosphereId = atmosphere->Id();
+    state.earthMaterials = {earthMaterial, nullptr, nullptr};
+
+    auto& lights = scene.Lights();
+    lights.ambientColor = {0.14f, 0.24f, 0.43f};
+    lights.ambientIntensity = 0.24f;
+    lights.environmentColor = {0.30f, 0.47f, 0.82f};
+    lights.environmentIntensity = 0.35f;
+    lights.imageBasedLightingStrength = 0.45f;
+    lights.AddDirectionalLight({{0.38f, -0.32f, -0.86f}, {1.0f, 0.91f, 0.76f}, 3.8f, false});
+
+    Camera& perspectiveCamera = scene.ActiveCamera();
+    perspectiveCamera.SetVerticalFieldOfViewDegrees(46.0f);
+    perspectiveCamera.SetClippingPlanes(0.1f, 100.0f);
+    perspectiveCamera.SetOrbitTarget({0.0f, 0.0f, 0.0f});
+    perspectiveCamera.SetOrbitDistance(7.6f);
+    Camera* const orthographicCamera = scene.AddCamera();
+    if (orthographicCamera == nullptr) {
+        return false;
+    }
+    orthographicCamera->SetProjection(EnginePreview::EngineCore::Scene::ProjectionType::Orthographic);
+    orthographicCamera->SetOrthographicHeight(5.4f);
+    orthographicCamera->SetClippingPlanes(0.1f, 100.0f);
+    orthographicCamera->SetOrbitTarget({0.0f, 0.0f, 0.0f});
+    orthographicCamera->SetOrbitDistance(8.0f);
+    CaptureCameraHomes(state, kEarthPreviewScene, scene);
+
+    scene.SetUpdateCallback([](Scene& updatedScene, double deltaSeconds, void* context) noexcept {
+        auto* const activity = static_cast<ActivityState*>(context);
+        if (activity == nullptr) {
+            return;
+        }
+        constexpr float twoPi = 6.28318530717958647692f;
+        activity->earthRotationRadians = std::remainder(
+            activity->earthRotationRadians + std::clamp(static_cast<float>(deltaSeconds), 0.0f, 0.1f) * 0.12f,
+            twoPi);
+        const auto rotation = EnginePreview::EngineCore::Math::Quaternion::FromAxisAngle(
+            {0.0f, 1.0f, 0.0f}, activity->earthRotationRadians);
+        if (SceneObject* const globe = updatedScene.Graph().FindObject(activity->earthObjectId)) {
+            globe->GetTransform().SetRotation(rotation);
+        }
+        if (SceneObject* const shell = updatedScene.Graph().FindObject(activity->earthAtmosphereId)) {
+            shell->GetTransform().SetRotation(rotation);
+        }
+    }, &state);
+    return true;
+}
+
+bool InitializeTerrainScene(ActivityState& state) {
+    using EnginePreview::EngineCore::Lighting::DirectionalLight;
+
+    Scene& scene = state.engine.Scenes().CreateScene("Terrain Tile Preview");
+    state.previewScenes[kTerrainPreviewScene] = &scene;
+    SceneObject* const terrain = scene.Graph().AddObject("Streamed Terrain Tile");
+    if (terrain == nullptr) {
+        return false;
+    }
+    const TerrainHeightmap heightmap = TerrainHeightmap::GenerateProcedural(128u, 128u);
+    EnginePreview::EngineCore::Geometry::TerrainTileConfig tile{};
+    tile.width = 7.0f;
+    tile.depth = 7.0f;
+    tile.elevationScale = 2.4f;
+    tile.elevationOffset = -0.12f;
+    tile.textureRepeat = 5.0f;
+    tile.tileX = 1u;
+    tile.tileZ = 1u;
+    tile.tilesAcross = 4u;
+    tile.tilesDeep = 4u;
+    state.terrainLodMeshes = TerrainMeshGenerator::GenerateLodMeshes(
+        heightmap, tile, {48u, 24u, 12u});
+    for (const MeshPtr& mesh : state.terrainLodMeshes) {
+        if (mesh == nullptr) {
+            return false;
+        }
+    }
+    state.terrainLodLevel = 0u;
+    state.terrainLodSelected = true;
+    state.terrainObjectId = terrain->Id();
+    terrain->SetMesh(state.terrainLodMeshes[0]);
+    MaterialPtr terrainMaterial = std::make_shared<Material>(
+        EnginePreview::EngineCore::Math::Vector3{1.0f, 1.0f, 1.0f});
+    terrainMaterial->baseColorTexture = TerrainMeshGenerator::CreateProceduralTerrainTexture(64u, 64u);
+    terrainMaterial->metallic = 0.0f;
+    terrainMaterial->roughness = 0.92f;
+    terrain->SetMaterial(terrainMaterial);
+    state.terrainMaterials = {terrainMaterial, nullptr, nullptr};
+
+    auto& lights = scene.Lights();
+    lights.ambientColor = {0.29f, 0.34f, 0.25f};
+    lights.ambientIntensity = 0.30f;
+    lights.environmentColor = {0.73f, 0.84f, 0.67f};
+    lights.environmentIntensity = 0.26f;
+    lights.imageBasedLightingStrength = 0.20f;
+    lights.AddDirectionalLight({{0.38f, -1.0f, 0.24f}, {1.0f, 0.95f, 0.84f}, 3.4f, false});
+
+    Camera& camera = scene.ActiveCamera();
+    camera.SetVerticalFieldOfViewDegrees(52.0f);
+    camera.SetClippingPlanes(0.1f, 100.0f);
+    camera.SetOrbitTarget({0.0f, 0.0f, 0.0f});
+    camera.SetOrbitDistance(8.2f);
+    camera.Orbit(0.12f, -0.24f);
+    Camera* const orthographicCamera = scene.AddCamera();
+    if (orthographicCamera == nullptr) {
+        return false;
+    }
+    orthographicCamera->SetProjection(EnginePreview::EngineCore::Scene::ProjectionType::Orthographic);
+    orthographicCamera->SetOrthographicHeight(8.0f);
+    orthographicCamera->SetClippingPlanes(0.1f, 100.0f);
+    orthographicCamera->SetOrbitTarget({0.0f, 0.0f, 0.0f});
+    orthographicCamera->SetOrbitDistance(9.0f);
+    orthographicCamera->Orbit(0.12f, -0.24f);
+    CaptureCameraHomes(state, kTerrainPreviewScene, scene);
+    return true;
+}
+
+void UpdateTerrainLod(ActivityState& state) noexcept {
+    if (state.previewScene == nullptr || state.activePreviewSceneIndex != kTerrainPreviewScene) {
+        return;
+    }
+    SceneObject* const terrain = state.previewScene->Graph().FindObject(state.terrainObjectId);
+    if (terrain == nullptr || state.terrainLodMeshes[0] == nullptr) {
+        return;
+    }
+    const EnginePreview::EngineCore::Math::Vector3 center = terrain->WorldMatrix().TransformPoint({});
+    const float distance = (state.previewScene->ActiveCamera().GetTransform().Position() - center).Length();
+    constexpr std::array<float, 2> thresholds{10.0f, 18.0f};
+    const std::size_t level = TerrainMeshGenerator::SelectLodLevel(distance, thresholds);
+    if (!state.terrainLodSelected || state.terrainLodLevel != level) {
+        terrain->SetMesh(state.terrainLodMeshes[level]);
+        state.terrainLodLevel = level;
+        state.terrainLodSelected = true;
+    }
 }
 
 void UpdatePreviewCameraAspect(ActivityState& state, const android_app* app) noexcept {
-    if (state.previewScene == nullptr || app == nullptr || app->window == nullptr) {
+    if (app == nullptr || app->window == nullptr) {
         return;
     }
     const std::int32_t width = ANativeWindow_getWidth(app->window);
     const std::int32_t height = ANativeWindow_getHeight(app->window);
     if (width > 0 && height > 0) {
         const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
-        for (std::size_t index = 0; index < state.previewScene->CameraCount(); ++index) {
-            Camera* const camera = state.previewScene->CameraAt(index);
-            if (camera != nullptr) {
-                camera->SetAspectRatio(aspectRatio);
+        for (Scene* const scene : state.previewScenes) {
+            if (scene == nullptr) {
+                continue;
+            }
+            for (std::size_t index = 0; index < scene->CameraCount(); ++index) {
+                Camera* const camera = scene->CameraAt(index);
+                if (camera != nullptr) {
+                    camera->SetAspectRatio(aspectRatio);
+                }
             }
         }
     }
@@ -803,8 +1065,10 @@ std::string_view BuildOverlayText(const ActivityState& state,
                                   bool isTouchDown,
                                   std::array<char, 128>& buffer) {
     const int framesPerSecond = std::clamp(static_cast<int>(statistics.framesPerSecond + 0.5), 0, 999);
-    const Material* material = state.selectedMaterialIndex < state.previewMaterials.size()
-        ? state.previewMaterials[state.selectedMaterialIndex].get() : nullptr;
+    const auto& materials = ActiveMaterials(state);
+    const Material* material = state.selectedMaterialIndex < ActiveMaterialCount(state) &&
+                               state.selectedMaterialIndex < materials.size()
+        ? materials[state.selectedMaterialIndex].get() : nullptr;
     const float metallic = material != nullptr ? material->metallic : 0.0f;
     const float roughness = material != nullptr ? material->roughness : 0.5f;
     const Camera* camera = state.previewScene != nullptr
@@ -818,27 +1082,69 @@ std::string_view BuildOverlayText(const ActivityState& state,
     const char* projectionName = camera != nullptr &&
         camera->Projection() == EnginePreview::EngineCore::Scene::ProjectionType::Orthographic
         ? "ORTHO" : "PERS";
-    const char* zoomName = camera == nullptr ? "DIST" :
-        (camera->Projection() == EnginePreview::EngineCore::Scene::ProjectionType::Orthographic
-            ? "SIZE"
-            : (state.cameraTouchController.NavigationMode() == CameraNavigationMode::Orbit
-                ? "DIST" : "FOV"));
-    const float zoomValue = camera == nullptr ? 0.0f :
-        (std::string_view(zoomName) == "SIZE" ? camera->OrthographicHeight() :
-         std::string_view(zoomName) == "FOV" ? camera->VerticalFieldOfViewDegrees() :
-                                               camera->OrbitDistance());
     const std::size_t cameraIndex = state.previewScene != nullptr
         ? state.previewScene->ActiveCameraIndex() + 1u : 1u;
     const std::size_t cameraCount = state.previewScene != nullptr
         ? state.previewScene->CameraCount() : 1u;
+    const char* sceneName = state.activePreviewSceneIndex == kEarthPreviewScene ? "EARTH"
+        : (state.activePreviewSceneIndex == kTerrainPreviewScene ? "TERRAIN" : "SAMPLE");
+
+    std::array<char, 16> viewLine{};
+    if (camera == nullptr) {
+        std::snprintf(viewLine.data(), viewLine.size(), "DIST");
+    } else if (camera->Projection() == EnginePreview::EngineCore::Scene::ProjectionType::Orthographic) {
+        std::snprintf(viewLine.data(), viewLine.size(), "SIZE %.1f", camera->OrthographicHeight());
+    } else if (state.cameraTouchController.NavigationMode() == CameraNavigationMode::Orbit) {
+        std::snprintf(viewLine.data(), viewLine.size(), "DIST %.1f", camera->OrbitDistance());
+    } else {
+        std::snprintf(viewLine.data(), viewLine.size(), "MOVE");
+    }
+
+    std::array<char, 16> subjectLine{};
+    std::array<char, 4> metallicText{};
+    std::array<char, 4> roughnessText{};
+    const auto formatCompactFactor = [](float value, std::array<char, 4>& output) {
+        const float safeValue = std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
+        const int tenths = std::clamp(static_cast<int>(std::lround(safeValue * 10.0f)), 0, 10);
+        if (tenths == 10) {
+            std::snprintf(output.data(), output.size(), "1");
+        } else {
+            std::snprintf(output.data(), output.size(), ".%d", tenths);
+        }
+    };
+    formatCompactFactor(metallic, metallicText);
+    formatCompactFactor(roughness, roughnessText);
+    if (state.activePreviewSceneIndex == kTerrainPreviewScene) {
+        std::snprintf(subjectLine.data(), subjectLine.size(), "LOD%zu M%s R%s",
+                      state.terrainLodLevel, metallicText.data(), roughnessText.data());
+    } else {
+        std::snprintf(subjectLine.data(), subjectLine.size(), "MAT%zu M%s R%s",
+                      state.selectedMaterialIndex + 1u, metallicText.data(), roughnessText.data());
+    }
+
+    std::array<char, 20> metricsLine{};
+    const Graphics::VulkanRenderer::PerformanceMetrics metrics =
+        state.renderer.GetPerformanceMetrics();
+    const double estimatedMemoryMiB = static_cast<double>(metrics.estimatedGpuMemoryBytes) /
+                                      (1024.0 * 1024.0);
+    const bool hasGpuTime = metrics.gpuFrameTimeAvailable;
+    const double frameMilliseconds = hasGpuTime
+        ? metrics.gpuFrameMilliseconds : statistics.deltaSeconds * 1000.0;
+    const char timingSource = hasGpuTime ? 'G' : 'D';
+    const double safeMemoryMiB = std::isfinite(estimatedMemoryMiB)
+        ? std::clamp(std::round(estimatedMemoryMiB), 0.0, 9999.0) : 9999.0;
+    const double safeFrameMilliseconds = std::isfinite(frameMilliseconds)
+        ? std::clamp(std::round(frameMilliseconds), 0.0, 999.0) : 0.0;
+    std::snprintf(metricsLine.data(), metricsLine.size(), "%dMB %c%dMS",
+                  static_cast<int>(safeMemoryMiB), timingSource,
+                  static_cast<int>(safeFrameMilliseconds));
+
     const int length = std::snprintf(buffer.data(), buffer.size(),
-                                     "FPS%03d T%s\nMODE %s\nCAM %zu/%zu %s\n%s %.1f\n"
-                                     "SENS%.1f SPD%.1f\nMAT%zu M%.2f R%.2f",
-                                     framesPerSecond, isTouchDown ? "DOWN" : "IDLE", modeName,
-                                     cameraIndex, cameraCount, projectionName, zoomName, zoomValue,
-                                     state.cameraTouchController.Sensitivity(),
-                                     state.cameraTouchController.MovementSpeed(),
-                                     state.selectedMaterialIndex + 1u, metallic, roughness);
+        "FPS%03d T%s\nSCENE %s\nMODE %s\nCAM%zu/%zu %s\n%s\nS%.1f V%.1f\n%s\n%s",
+        framesPerSecond, isTouchDown ? "DOWN" : "IDLE", sceneName, modeName,
+        cameraIndex, cameraCount, projectionName, viewLine.data(),
+        state.cameraTouchController.Sensitivity(), state.cameraTouchController.MovementSpeed(),
+        subjectLine.data(), metricsLine.data());
     if (length <= 0) {
         return {};
     }
@@ -874,7 +1180,10 @@ void RunAndroidApp(android_app* app) {
 
     if (!state.engine.Initialize()) {
         SetFallback(state, "ENGINE INIT FAILED", "SEE LOGCAT FOR DETAILS");
-    } else if (!InitializePreviewScene(state)) {
+    } else if (!InitializePreviewScene(state) ||
+               !InitializeEarthScene(state) ||
+               !InitializeTerrainScene(state) ||
+               !ActivatePreviewScene(state, kEarthPreviewScene)) {
         SetFallback(state, "SCENE INIT FAILED", "SEE LOGCAT FOR DETAILS");
     }
 
@@ -911,6 +1220,7 @@ void RunAndroidApp(android_app* app) {
             state.cameraTouchController.Update(state.previewScene->ActiveCamera(),
                                                state.engine.Statistics().deltaSeconds);
         }
+        UpdateTerrainLod(state);
         UpdatePreviewCameraAspect(state, app);
         if (state.swapchainRecreatePending && state.renderer.IsReady()) {
             state.swapchainRecreatePending = false;
@@ -932,6 +1242,29 @@ void RunAndroidApp(android_app* app) {
                 state.swapchainRecreatePending = true;
             } else if (frameResult == Graphics::FrameResult::Error) {
                 HandleRendererFailure(state, "RENDERING ERROR", error);
+            } else {
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= state.nextMetricsLog) {
+                    const auto metrics = state.renderer.GetPerformanceMetrics();
+                    const double estimatedMiB = static_cast<double>(metrics.estimatedGpuMemoryBytes) /
+                                                (1024.0 * 1024.0);
+                    const bool hasGpuTime = metrics.gpuFrameTimeAvailable;
+                    const double frameMilliseconds = hasGpuTime
+                        ? metrics.gpuFrameMilliseconds
+                        : state.engine.Statistics().deltaSeconds * 1000.0;
+                    if (state.activePreviewSceneIndex == kTerrainPreviewScene) {
+                        EP_LOG_INFO("Perf [%s / %s]: estimated GPU %.2f MiB, %s %.2f ms, terrain LOD %zu.",
+                                    state.previewScene->Name().c_str(), state.renderer.DeviceName().c_str(),
+                                    estimatedMiB, hasGpuTime ? "GPU frame" : "engine delta",
+                                    frameMilliseconds, state.terrainLodLevel);
+                    } else {
+                        EP_LOG_INFO("Perf [%s / %s]: estimated GPU %.2f MiB, %s %.2f ms.",
+                                    state.previewScene->Name().c_str(), state.renderer.DeviceName().c_str(),
+                                    estimatedMiB, hasGpuTime ? "GPU frame" : "engine delta",
+                                    frameMilliseconds);
+                    }
+                    state.nextMetricsLog = now + std::chrono::seconds(3);
+                }
             }
         } else {
             const auto now = std::chrono::steady_clock::now();

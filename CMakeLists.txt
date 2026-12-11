@@ -39,6 +39,8 @@ add_library(engine_preview SHARED
     "${CPP_ROOT}/Engine/Scene/SceneObject.cpp"
     "${CPP_ROOT}/Engine/Geometry/Mesh.cpp"
     "${CPP_ROOT}/Engine/Geometry/PrimitiveGenerator.cpp"
+    "${CPP_ROOT}/Engine/Geometry/PlanetSurface.cpp"
+    "${CPP_ROOT}/Engine/Geometry/Terrain.cpp"
     "${CPP_ROOT}/Engine/Geometry/Texture2D.cpp"
     "${CPP_ROOT}/Engine/Lighting/Pbr.cpp"
     "${CPP_ROOT}/Engine/Lighting/SceneLighting.cpp"

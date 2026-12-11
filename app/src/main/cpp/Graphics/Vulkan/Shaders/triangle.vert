@@ -9,7 +9,7 @@ layout(push_constant) uniform OverlayData {
     uint charactersPerLine;
     uint originX;
     uint originY;
-    uint packedText[24];
+    uint packedText[26];
 } pushData;
 
 const vec2 trianglePositions[3] = vec2[](

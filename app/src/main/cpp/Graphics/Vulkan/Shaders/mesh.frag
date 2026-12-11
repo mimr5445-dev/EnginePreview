@@ -131,6 +131,19 @@ vec3 EquirectangularDirection(vec3 direction) {
 }
 
 void main() {
+    if (drawData.normalColumn0Metallic.w < -0.5) {
+        vec3 shellNormal = normalize(worldNormal);
+        vec3 shellView = normalize(sceneData.cameraPosition.xyz - worldPosition);
+        float rim = pow(1.0 - clamp(dot(shellNormal, shellView), 0.0, 1.0), 2.4);
+        float alpha = clamp(drawData.baseColor.a * (0.08 + 0.76 * rim), 0.0, 0.78);
+        vec3 atmosphereColor = drawData.baseColor.rgb * (0.26 + 0.74 * rim);
+        if (sceneData.lightCounts.w == 0u) {
+            atmosphereColor = pow(max(atmosphereColor, vec3(0.0)), vec3(1.0 / 2.2));
+        }
+        outputColor = vec4(atmosphereColor, alpha);
+        return;
+    }
+
     vec4 albedoSample = texture(baseColorMap, textureCoordinates);
     vec4 materialSample = texture(metallicRoughnessMap, textureCoordinates);
     vec3 baseColor = max(drawData.baseColor.rgb * albedoSample.rgb, vec3(0.0));

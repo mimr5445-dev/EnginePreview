@@ -12,6 +12,7 @@ namespace EnginePreview::EngineCore::Geometry {
 struct Material final {
     Math::Vector3 baseColor{1.0f, 1.0f, 1.0f};
     float opacity = 1.0f;
+    bool atmosphere = false;
     float metallic = 0.0f;
     float roughness = 0.5f;
     float occlusion = 1.0f;

@@ -10,7 +10,7 @@ layout(push_constant) uniform OverlayData {
     uint charactersPerLine;
     uint originX;
     uint originY;
-    uint packedText[24];
+    uint packedText[26];
 } pushData;
 
 uint GlyphBits(uint character) {

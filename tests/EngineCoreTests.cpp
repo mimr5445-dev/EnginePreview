@@ -7,6 +7,8 @@
 #include "Engine/Core/Transform/Transform.h"
 #include "Engine/Geometry/Material.h"
 #include "Engine/Geometry/Mesh.h"
+#include "Engine/Geometry/PlanetSurface.h"
+#include "Engine/Geometry/Terrain.h"
 #include "Engine/Geometry/Texture2D.h"
 #include "Engine/Lighting/Pbr.h"
 #include "Engine/Lighting/SceneLighting.h"
@@ -17,11 +19,14 @@
 #include "Core/Log.h"
 #include "Graphics/Vulkan/OverlayLayout.h"
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -257,6 +262,163 @@ void TestGeometry() {
     assert(rejectedInvalidIndex);
 }
 
+void TestPlanetGeometryAndCoordinates() {
+    using namespace EnginePreview::EngineCore;
+    using Geometry::PlanetSurfaceGenerator;
+
+    const Math::Vector3 equator = PlanetSurfaceGenerator::DirectionFromLatitudeLongitude(0.0f, 0.0f);
+    const Math::Vector3 east = PlanetSurfaceGenerator::DirectionFromLatitudeLongitude(0.0f, 90.0f);
+    const Math::Vector3 northPole = PlanetSurfaceGenerator::DirectionFromLatitudeLongitude(90.0f, 0.0f);
+    assert(NearlyEqual(equator.x, 1.0f) && NearlyEqual(equator.y, 0.0f));
+    assert(NearlyEqual(east.z, 1.0f) && NearlyEqual(east.x, 0.0f));
+    assert(NearlyEqual(northPole.y, 1.0f));
+
+    const auto direction = PlanetSurfaceGenerator::DirectionFromLatitudeLongitude(37.7749f, -122.4194f);
+    const auto coordinates = PlanetSurfaceGenerator::LatitudeLongitudeFromDirection(direction);
+    assert(NearlyEqual(coordinates.latitudeDegrees, 37.7749f, 0.001f));
+    assert(NearlyEqual(coordinates.longitudeDegrees, -122.4194f, 0.001f));
+    const auto zeroDirectionCoordinates = PlanetSurfaceGenerator::LatitudeLongitudeFromDirection({});
+    assert(NearlyEqual(zeroDirectionCoordinates.latitudeDegrees, 0.0f));
+    assert(NearlyEqual(zeroDirectionCoordinates.longitudeDegrees, 0.0f));
+
+    const Geometry::MeshPtr sphere = PlanetSurfaceGenerator::GenerateSphere(2.5f, 32u, 16u);
+    assert(sphere->Vertices().size() == 33u * 17u);
+    assert(sphere->Indices().size() == 32u * 16u * 6u);
+    ValidateGeneratedMesh(sphere);
+    for (const Geometry::Vertex& vertex : sphere->Vertices()) {
+        assert(NearlyEqual(vertex.position.Length(), 2.5f, 0.001f));
+        assert(NearlyEqual(vertex.normal.Length(), 1.0f, 0.001f));
+        assert(vertex.normal.Dot(vertex.position) > 0.0f);
+        assert(vertex.uv.x >= 0.0f && vertex.uv.x <= 1.0f);
+        assert(vertex.uv.y >= 0.0f && vertex.uv.y <= 1.0f);
+    }
+
+    const Geometry::TexturePtr earthTexture =
+        PlanetSurfaceGenerator::CreateProceduralEarthTexture(128u, 64u, 77u);
+    const Geometry::TexturePtr sameEarthTexture =
+        PlanetSurfaceGenerator::CreateProceduralEarthTexture(128u, 64u, 77u);
+    assert(earthTexture->Width() == 128u && earthTexture->Height() == 64u);
+    assert(earthTexture->ColorSpace() == Geometry::TextureColorSpace::SRGB);
+    assert(earthTexture->Pixels() == sameEarthTexture->Pixels());
+    bool hasDeepBlueOcean = false;
+    bool hasGreenLand = false;
+    const auto& pixels = earthTexture->Pixels();
+    for (std::size_t offset = 0; offset < pixels.size(); offset += 4u) {
+        hasDeepBlueOcean = hasDeepBlueOcean || pixels[offset + 2u] > pixels[offset] + 30u;
+        hasGreenLand = hasGreenLand ||
+            (pixels[offset + 1u] > pixels[offset] + 20u &&
+             pixels[offset + 1u] > pixels[offset + 2u] + 10u);
+    }
+    assert(hasDeepBlueOcean && hasGreenLand);
+    for (std::uint32_t y = 0; y < earthTexture->Height(); ++y) {
+        const std::size_t first = static_cast<std::size_t>(y) * earthTexture->Width() * 4u;
+        const std::size_t last = first + (earthTexture->Width() - 1u) * 4u;
+        assert(pixels[first] == pixels[last]);
+        assert(pixels[first + 1u] == pixels[last + 1u]);
+        assert(pixels[first + 2u] == pixels[last + 2u]);
+    }
+}
+
+void TestTerrainHeightmapsAndLod() {
+    using namespace EnginePreview::EngineCore::Geometry;
+    using EnginePreview::EngineCore::Math::Vector3;
+
+    const TerrainHeightmap heightmap = TerrainHeightmap::GenerateProcedural(64u, 64u, 123u);
+    assert(heightmap.Width() == 64u && heightmap.Height() == 64u);
+    assert(NearlyEqual(heightmap.Sample(0.0f, 0.0f), heightmap.Values().front()));
+    assert(NearlyEqual(heightmap.Sample(1.0f, 1.0f), heightmap.Values().back()));
+    const auto [minimum, maximum] = std::minmax_element(heightmap.Values().begin(),
+                                                        heightmap.Values().end());
+    assert(*minimum < 0.30f && *maximum > 0.70f);
+
+    TerrainTileConfig config{};
+    config.width = 6.0f;
+    config.depth = 4.0f;
+    config.elevationScale = 2.3f;
+    config.elevationOffset = -0.15f;
+    config.textureRepeat = 5.0f;
+    config.cellsPerEdge = 20u;
+    config.tileX = 1u;
+    config.tileZ = 2u;
+    config.tilesAcross = 4u;
+    config.tilesDeep = 4u;
+    const MeshPtr tile = TerrainMeshGenerator::GenerateTile(heightmap, config);
+    assert(tile->Vertices().size() == 21u * 21u);
+    assert(tile->Indices().size() == 20u * 20u * 6u);
+    assert(NearlyEqual(tile->Bounds().minimum.x, -3.0f));
+    assert(NearlyEqual(tile->Bounds().maximum.x, 3.0f));
+    assert(NearlyEqual(tile->Bounds().minimum.z, -2.0f));
+    assert(NearlyEqual(tile->Bounds().maximum.z, 2.0f));
+    assert(tile->Bounds().maximum.y - tile->Bounds().minimum.y > 0.5f);
+    TerrainTileConfig rightNeighborConfig = config;
+    rightNeighborConfig.tileX += 1u;
+    const MeshPtr rightNeighbor = TerrainMeshGenerator::GenerateTile(heightmap, rightNeighborConfig);
+    TerrainTileConfig lowerNeighborConfig = config;
+    lowerNeighborConfig.tileZ += 1u;
+    const MeshPtr lowerNeighbor = TerrainMeshGenerator::GenerateTile(heightmap, lowerNeighborConfig);
+    constexpr std::uint32_t seamRow = 10u;
+    const std::size_t rowOffset = static_cast<std::size_t>(seamRow) * (config.cellsPerEdge + 1u);
+    const Vector3 rightSeamA = tile->Vertices()[rowOffset + config.cellsPerEdge].normal;
+    const Vector3 rightSeamB = rightNeighbor->Vertices()[rowOffset].normal;
+    const Vector3 lowerSeamA = tile->Vertices()[
+        static_cast<std::size_t>(config.cellsPerEdge) * (config.cellsPerEdge + 1u) + seamRow].normal;
+    const Vector3 lowerSeamB = lowerNeighbor->Vertices()[seamRow].normal;
+    assert((rightSeamA - rightSeamB).Length() < 0.001f);
+    assert((lowerSeamA - lowerSeamB).Length() < 0.001f);
+    for (std::size_t index = 0; index < tile->Indices().size(); index += 3u) {
+        const Vertex& first = tile->Vertices()[tile->Indices()[index]];
+        const Vertex& second = tile->Vertices()[tile->Indices()[index + 1u]];
+        const Vertex& third = tile->Vertices()[tile->Indices()[index + 2u]];
+        const Vector3 faceNormal = (second.position - first.position).Cross(
+            third.position - first.position);
+        assert(faceNormal.Dot(first.normal + second.normal + third.normal) > 0.0f);
+    }
+    bool hasSlopedNormal = false;
+    for (const Vertex& vertex : tile->Vertices()) {
+        assert(NearlyEqual(vertex.normal.Length(), 1.0f, 0.001f));
+        assert(vertex.normal.y > 0.0f);
+        assert(vertex.uv.x >= 0.0f && vertex.uv.x <= 5.0f);
+        assert(vertex.uv.y >= 0.0f && vertex.uv.y <= 5.0f);
+        hasSlopedNormal = hasSlopedNormal || vertex.normal.y < 0.99f;
+    }
+    assert(hasSlopedNormal);
+
+    const auto lods = TerrainMeshGenerator::GenerateLodMeshes(heightmap, config, {48u, 24u, 12u});
+    assert(lods[0]->Vertices().size() == 49u * 49u);
+    assert(lods[1]->Vertices().size() == 25u * 25u);
+    assert(lods[2]->Vertices().size() == 13u * 13u);
+    assert(lods[0]->Indices().size() > lods[1]->Indices().size());
+    assert(lods[1]->Indices().size() > lods[2]->Indices().size());
+    constexpr std::array<float, 2> thresholds{10.0f, 18.0f};
+    assert(TerrainMeshGenerator::SelectLodLevel(0.0f, thresholds) == 0u);
+    assert(TerrainMeshGenerator::SelectLodLevel(9.99f, thresholds) == 0u);
+    assert(TerrainMeshGenerator::SelectLodLevel(10.0f, thresholds) == 1u);
+    assert(TerrainMeshGenerator::SelectLodLevel(17.99f, thresholds) == 1u);
+    assert(TerrainMeshGenerator::SelectLodLevel(18.0f, thresholds) == 2u);
+    assert(TerrainMeshGenerator::SelectLodLevel(
+        std::numeric_limits<float>::infinity(), thresholds) == 2u);
+
+    const TexturePtr terrainTexture = TerrainMeshGenerator::CreateProceduralTerrainTexture(32u, 32u);
+    assert(terrainTexture->Width() == 32u && terrainTexture->Height() == 32u);
+    assert(terrainTexture->ColorSpace() == TextureColorSpace::SRGB);
+    const auto& terrainPixels = terrainTexture->Pixels();
+    for (std::uint32_t y = 0; y < terrainTexture->Height(); ++y) {
+        const std::size_t first = static_cast<std::size_t>(y) * terrainTexture->Width() * 4u;
+        const std::size_t last = first + (terrainTexture->Width() - 1u) * 4u;
+        for (std::size_t channel = 0; channel < 3u; ++channel) {
+            assert(terrainPixels[first + channel] == terrainPixels[last + channel]);
+        }
+    }
+    for (std::uint32_t x = 0; x < terrainTexture->Width(); ++x) {
+        const std::size_t first = static_cast<std::size_t>(x) * 4u;
+        const std::size_t last = (static_cast<std::size_t>(terrainTexture->Height() - 1u) *
+                                  terrainTexture->Width() + x) * 4u;
+        for (std::size_t channel = 0; channel < 3u; ++channel) {
+            assert(terrainPixels[first + channel] == terrainPixels[last + channel]);
+        }
+    }
+}
+
 void TestPreviewOverlayLayout() {
     using EnginePreview::Graphics::Vulkan::CalculatePreviewOverlayLayout;
     using EnginePreview::Graphics::Vulkan::kCameraControlRows;
@@ -266,7 +428,7 @@ void TestPreviewOverlayLayout() {
 
     const auto compact = CalculatePreviewOverlayLayout(320u, 240u);
     assert(compact.scale == 1u);
-    assert(compact.controlWidth == 64u);
+    assert(compact.controlWidth == 52u);
     assert(compact.cameraPanelY + compact.cameraPanelHeight + 6u <= compact.materialPanelY);
     assert(compact.materialPanelY + compact.materialPanelHeight + kOverlayTextMargin <= 240u);
     assert(compact.cameraPanelY > kOverlayTextMargin + kOverlayMaximumLines * 6u * compact.scale);
@@ -275,7 +437,7 @@ void TestPreviewOverlayLayout() {
 
     const auto highDensity = CalculatePreviewOverlayLayout(1080u, 1920u);
     assert(highDensity.scale == 3u);
-    assert(highDensity.controlWidth == 192u);
+    assert(highDensity.controlWidth == 156u);
     assert(highDensity.cameraPanelY + highDensity.cameraPanelHeight < highDensity.materialPanelY);
     assert(highDensity.materialPanelY + highDensity.materialPanelHeight +
                kOverlayTextMargin <= 1920u);
@@ -481,6 +643,8 @@ int main() {
 
     TestPbrLightingAndResources();
     TestGeometry();
+    TestPlanetGeometryAndCoordinates();
+    TestTerrainHeightmapsAndLod();
     TestPreviewOverlayLayout();
     TestCameraProjectionAndMultipleCameras();
     TestTouchCameraController();

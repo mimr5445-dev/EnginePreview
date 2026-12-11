@@ -5,11 +5,11 @@
 
 namespace EnginePreview::Graphics::Vulkan {
 
-inline constexpr std::uint32_t kOverlayMaximumLines = 6;
-inline constexpr std::uint32_t kOverlayCharactersPerLine = 16;
+inline constexpr std::uint32_t kOverlayMaximumLines = 8;
+inline constexpr std::uint32_t kOverlayCharactersPerLine = 13;
 inline constexpr std::uint32_t kOverlayTextMargin = 12;
 inline constexpr std::uint32_t kMaterialControlRows = 5;
-inline constexpr std::uint32_t kCameraControlRows = 6;
+inline constexpr std::uint32_t kCameraControlRows = 7;
 
 struct PreviewOverlayLayout final {
     std::uint32_t scale = 1;

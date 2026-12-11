@@ -224,7 +224,7 @@ struct OverlayPushConstants {
     std::uint32_t charactersPerLine = kOverlayCharactersPerLine;
     std::uint32_t originX = kOverlayTextMargin;
     std::uint32_t originY = kOverlayTextMargin;
-    std::array<std::uint32_t, kOverlayCharacterCount / 4> packedText{};
+    std::array<std::uint32_t, (kOverlayCharacterCount + 3u) / 4u> packedText{};
 };
 static_assert(sizeof(OverlayPushConstants) <= 128, "Vulkan guarantees at least 128 push-constant bytes.");
 
@@ -393,6 +393,51 @@ void VulkanRenderer::SetBackgroundColor(const Core::Color& color) noexcept {
     settings_.background = color;
 }
 
+VulkanRenderer::PerformanceMetrics VulkanRenderer::GetPerformanceMetrics() const noexcept {
+    PerformanceMetrics metrics{};
+    metrics.gpuFrameMilliseconds = gpuFrameMilliseconds_;
+    metrics.gpuTimestampQueriesAvailable = timestampQueryPool_ != VK_NULL_HANDLE;
+    metrics.gpuFrameTimeAvailable = gpuFrameTimeAvailable_;
+
+    std::uint64_t estimatedBytes = sizeof(SceneUniforms);
+    const auto addBytes = [&estimatedBytes](std::uint64_t bytes) {
+        if (bytes > std::numeric_limits<std::uint64_t>::max() - estimatedBytes) {
+            estimatedBytes = std::numeric_limits<std::uint64_t>::max();
+        } else {
+            estimatedBytes += bytes;
+        }
+    };
+    for (const auto& entry : gpuMeshes_) {
+        const auto& mesh = entry.second.source;
+        if (mesh != nullptr) {
+            addBytes(static_cast<std::uint64_t>(mesh->Vertices().size()) * sizeof(Vertex));
+            addBytes(static_cast<std::uint64_t>(mesh->Indices().size()) * sizeof(std::uint32_t));
+        }
+    }
+    for (const auto& entry : gpuTextures_) {
+        const auto& texture = entry.second.source;
+        if (texture != nullptr) {
+            addBytes(static_cast<std::uint64_t>(texture->Width()) * texture->Height() * 4u);
+        }
+    }
+    const std::uint64_t depthBytes = depthFormat_ == VK_FORMAT_D16_UNORM ? 2u : 4u;
+    if (depthImage_ != VK_NULL_HANDLE) {
+        addBytes(static_cast<std::uint64_t>(swapchainExtent_.width) *
+                 swapchainExtent_.height * depthBytes);
+    }
+    if (shadowMapImage_ != VK_NULL_HANDLE) {
+        const std::uint64_t shadowTexelBytes = shadowMapFormat_ == VK_FORMAT_D16_UNORM ? 2u : 4u;
+        addBytes(static_cast<std::uint64_t>(kShadowMapDimension) *
+                 kShadowMapDimension * shadowTexelBytes);
+    }
+    if (swapchain_ != VK_NULL_HANDLE) {
+        addBytes(static_cast<std::uint64_t>(swapchainImages_.size()) *
+                 swapchainExtent_.width * swapchainExtent_.height * 4u);
+    }
+    metrics.estimatedGpuMemoryBytes = estimatedBytes;
+    return metrics;
+}
+
 bool VulkanRenderer::Initialize(ANativeWindow* window, std::string& error) {
     Shutdown();
     error.clear();
@@ -406,8 +451,12 @@ bool VulkanRenderer::Initialize(ANativeWindow* window, std::string& error) {
     if (!CreateInstance(error) ||
         !CreateSurface(error) ||
         !SelectPhysicalDevice(error) ||
-        !CreateLogicalDevice(error) ||
-        !CreateCommandPool(error) ||
+        !CreateLogicalDevice(error)) {
+        Shutdown();
+        return false;
+    }
+    CreateTimestampResources();
+    if (!CreateCommandPool(error) ||
         !CreateLightingResources(error) ||
         !CreateSwapchainResources(error) ||
         !CreateSyncObjects(error)) {
@@ -588,6 +637,88 @@ bool VulkanRenderer::CreateCommandPool(std::string& error) {
 
     const VkResult result = vkCreateCommandPool(device_, &createInfo, nullptr, &commandPool_);
     return result == VK_SUCCESS || SetVulkanError(result, "vkCreateCommandPool", error);
+}
+
+void VulkanRenderer::CreateTimestampResources() noexcept {
+    if (physicalDevice_ == VK_NULL_HANDLE || device_ == VK_NULL_HANDLE) {
+        return;
+    }
+    std::uint32_t familyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice_, &familyCount, nullptr);
+    if (graphicsQueueFamily_ >= familyCount) {
+        return;
+    }
+    std::vector<VkQueueFamilyProperties> families;
+    try {
+        families.resize(familyCount);
+    } catch (...) {
+        timestampValidBits_ = 0u;
+        EP_LOG_WARN("GPU timestamp query metadata allocation failed; using engine frame timing instead.");
+        return;
+    }
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice_, &familyCount, families.data());
+    timestampValidBits_ = families[graphicsQueueFamily_].timestampValidBits;
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(physicalDevice_, &properties);
+    timestampPeriodNanoseconds_ = static_cast<double>(properties.limits.timestampPeriod);
+    if (timestampValidBits_ == 0u || !std::isfinite(timestampPeriodNanoseconds_) ||
+        timestampPeriodNanoseconds_ <= 0.0) {
+        timestampValidBits_ = 0u;
+        timestampPeriodNanoseconds_ = 0.0;
+        EP_LOG_INFO("GPU timestamp queries are unavailable; frame timing will use the engine delta.");
+        return;
+    }
+
+    VkQueryPoolCreateInfo queryInfo{};
+    queryInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    queryInfo.queryCount = 2u;
+    const VkResult result = vkCreateQueryPool(device_, &queryInfo, nullptr, &timestampQueryPool_);
+    if (result != VK_SUCCESS) {
+        timestampQueryPool_ = VK_NULL_HANDLE;
+        timestampValidBits_ = 0u;
+        timestampPeriodNanoseconds_ = 0.0;
+        EP_LOG_WARN("GPU timestamp query pool creation failed; using engine frame timing instead.");
+        return;
+    }
+    EP_LOG_INFO("GPU timestamp timing is enabled (timestamp period %.3f ns).",
+                timestampPeriodNanoseconds_);
+}
+
+void VulkanRenderer::UpdateTimestampMetrics() noexcept {
+    if (timestampQueryPool_ == VK_NULL_HANDLE || !timestampResultsPending_) {
+        return;
+    }
+    std::array<std::uint64_t, 2> timestamps{};
+    const VkResult result = vkGetQueryPoolResults(device_, timestampQueryPool_, 0u, 2u,
+        sizeof(timestamps), timestamps.data(), sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT);
+    if (result == VK_SUCCESS) {
+        std::uint64_t difference = timestamps[1] - timestamps[0];
+        if (timestampValidBits_ < 64u) {
+            difference &= (std::uint64_t{1} << timestampValidBits_) - 1u;
+        }
+        const double milliseconds = static_cast<double>(difference) *
+                                    timestampPeriodNanoseconds_ / 1000000.0;
+        if (std::isfinite(milliseconds) && milliseconds >= 0.0) {
+            gpuFrameMilliseconds_ = milliseconds;
+            gpuFrameTimeAvailable_ = true;
+        }
+        timestampResultsPending_ = false;
+    } else if (result != VK_NOT_READY) {
+        timestampResultsPending_ = false;
+    }
+}
+
+void VulkanRenderer::DestroyTimestampResources() noexcept {
+    if (device_ != VK_NULL_HANDLE && timestampQueryPool_ != VK_NULL_HANDLE) {
+        vkDestroyQueryPool(device_, timestampQueryPool_, nullptr);
+    }
+    timestampQueryPool_ = VK_NULL_HANDLE;
+    timestampValidBits_ = 0u;
+    timestampPeriodNanoseconds_ = 0.0;
+    gpuFrameMilliseconds_ = 0.0;
+    timestampResultsPending_ = false;
+    gpuFrameTimeAvailable_ = false;
 }
 
 bool VulkanRenderer::CreateLightingResources(std::string& error) {
@@ -2277,7 +2408,8 @@ void VulkanRenderer::DrawSceneMesh(
     constants.modelMatrix = object.WorldMatrix();
     SetNormalMatrix(object.WorldMatrix(), constants);
     const Material& material = object.GetMaterial();
-    constants.normalAndMaterial[3] = SafeUnit(material.metallic, 0.0f);
+    constants.normalAndMaterial[3] = material.atmosphere
+        ? -1.0f : SafeUnit(material.metallic, 0.0f);
     constants.normalAndMaterial[7] = std::clamp(SafeUnit(material.roughness, 0.5f),
                                                  0.04f, 1.0f);
     constants.normalAndMaterial[11] = SafeUnit(material.occlusion);
@@ -2298,7 +2430,7 @@ void VulkanRenderer::DrawShadowMesh(
     void* context) noexcept {
     auto* const draw = static_cast<ShadowDrawContext*>(context);
     if (draw == nullptr || draw->gpuMeshes == nullptr || !object.IsActiveInHierarchy() ||
-        object.MeshResource() == nullptr) {
+        object.MeshResource() == nullptr || object.GetMaterial().atmosphere) {
         return;
     }
     const auto& mesh = object.MeshResource();
@@ -2335,6 +2467,11 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
     result = vkBeginCommandBuffer(commandBuffer, &beginInfo);
     if (result != VK_SUCCESS) {
         return SetVulkanError(result, "vkBeginCommandBuffer", error);
+    }
+    if (timestampQueryPool_ != VK_NULL_HANDLE) {
+        vkCmdResetQueryPool(commandBuffer, timestampQueryPool_, 0u, 2u);
+        vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                            timestampQueryPool_, 0u);
     }
 
     const auto& directionalLights = scene.Lights();
@@ -2479,15 +2616,19 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
             }
         };
         constexpr std::string_view cameraControlText =
-            "MODE -/+ SWITCH\nCAM -/+ SELECT\nZOOM -/+ VIEW\nSENS -/+ ADJUST\nSPEED -/+ ADJUST\nFOCUS / RESET";
+            "SCENE -/+\nMODE -/+\nCAM -/+ SEL\nZOOM -/+\nSENS -/+ ADJ\nSPD -/+ ADJ\nFOCUS RESET";
         constexpr std::string_view materialControlText =
-            "MAT- SELECT MAT+\nROUGH -/+ ADJUST\nMETAL -/+ ADJUST\nDRAG TO ORBIT\nPINCH TO ZOOM";
+            "MAT -/+ PICK\nROUGH -/+ ADJ\nMETAL -/+ ADJ\nDRAG ORBIT\nPINCH ZOOM";
         drawControlPanel(cameraControlText, overlayLayout.cameraPanelY,
                          overlayLayout.cameraPanelHeight);
         drawControlPanel(materialControlText, overlayLayout.materialPanelY,
                          overlayLayout.materialPanelHeight);
     }
     vkCmdEndRenderPass(commandBuffer);
+    if (timestampQueryPool_ != VK_NULL_HANDLE) {
+        vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                            timestampQueryPool_, 1u);
+    }
 
     result = vkEndCommandBuffer(commandBuffer);
     return result == VK_SUCCESS || SetVulkanError(result, "vkEndCommandBuffer", error);
@@ -2533,6 +2674,7 @@ FrameResult VulkanRenderer::Draw(const EnginePreview::EngineCore::Scene::Scene& 
         SetVulkanError(result, "vkWaitForFences", error);
         return FrameResult::Error;
     }
+    UpdateTimestampMetrics();
     if (!EnsureSceneResources(scene, error) || !UpdateSceneUniforms(scene, error)) {
         return FrameResult::Error;
     }
@@ -2593,6 +2735,7 @@ FrameResult VulkanRenderer::Draw(const EnginePreview::EngineCore::Scene::Scene& 
         SetVulkanError(result, "vkQueueSubmit", error);
         return FrameResult::Error;
     }
+    timestampResultsPending_ = timestampQueryPool_ != VK_NULL_HANDLE;
 
     VkPresentInfoKHR presentInfo{};
     presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -2835,6 +2978,7 @@ void VulkanRenderer::Shutdown() noexcept {
     }
 
     DestroySyncObjects();
+    DestroyTimestampResources();
     DestroySwapchainResources();
     DestroyMeshCache();
     DestroyLightingResources();

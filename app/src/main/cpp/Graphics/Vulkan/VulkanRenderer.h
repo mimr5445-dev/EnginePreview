@@ -28,6 +28,13 @@ enum class FrameResult {
 // in Platform/Android, so the renderer can later be replaced by another backend.
 class VulkanRenderer final {
 public:
+    struct PerformanceMetrics final {
+        std::uint64_t estimatedGpuMemoryBytes = 0;
+        double gpuFrameMilliseconds = 0.0;
+        bool gpuTimestampQueriesAvailable = false;
+        bool gpuFrameTimeAvailable = false;
+    };
+
     explicit VulkanRenderer(Core::RenderSettings settings = {});
     ~VulkanRenderer();
 
@@ -42,6 +49,7 @@ public:
     void Shutdown() noexcept;
 
     bool IsReady() const noexcept { return ready_; }
+    PerformanceMetrics GetPerformanceMetrics() const noexcept;
     const std::string& DeviceName() const noexcept { return deviceName_; }
     void SetBackgroundColor(const Core::Color& color) noexcept;
 
@@ -100,6 +108,9 @@ private:
     bool SelectPhysicalDevice(std::string& error);
     bool CreateLogicalDevice(std::string& error);
     bool CreateCommandPool(std::string& error);
+    void CreateTimestampResources() noexcept;
+    void UpdateTimestampMetrics() noexcept;
+    void DestroyTimestampResources() noexcept;
     bool CreateLightingResources(std::string& error);
     bool CreateShadowResources(std::string& error);
     bool CreateShadowPipeline(std::string& error);
@@ -204,6 +215,12 @@ private:
     VkSemaphore imageAvailableSemaphore_ = VK_NULL_HANDLE;
     std::vector<VkSemaphore> renderFinishedSemaphores_;
     VkFence inFlightFence_ = VK_NULL_HANDLE;
+    VkQueryPool timestampQueryPool_ = VK_NULL_HANDLE;
+    std::uint32_t timestampValidBits_ = 0;
+    double timestampPeriodNanoseconds_ = 0.0;
+    double gpuFrameMilliseconds_ = 0.0;
+    bool timestampResultsPending_ = false;
+    bool gpuFrameTimeAvailable_ = false;
     bool ready_ = false;
 };
 
