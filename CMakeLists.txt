@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(EnginePreview LANGUAGES C CXX)
+project(RM LANGUAGES C CXX)
 
 if(NOT ANDROID)
     message(FATAL_ERROR "Engine Preview's native target must be configured with the Android NDK toolchain.")
