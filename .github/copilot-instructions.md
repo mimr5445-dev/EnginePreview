@@ -12,3 +12,5 @@ Treat `RM` as the game engine repository; Android applications and demonstration
 - For host-testable changes, add focused coverage in `tests/EngineCoreTests.cpp`.
 - Run the smallest relevant build/test first, then the full engine test command or debug APK build when applicable.
 - Update `README.md` when changing architecture or public entry points.
+
+For Android update releases, use one stable release-signing key stored only in GitHub Actions Secrets; never commit signing material, expose it in logs/artifacts, or silently fall back to debug/unsigned signing. Publish signed APK releases only from `main`, use a unique tag and monotonically increasing `versionCode` (the release workflow's `github.run_number` is suitable), and preserve the package ID, signer, and supported ABIs for in-place upgrades. If signing secrets are unavailable, fail clearly and request their setup rather than publishing an incompatible APK. Keep pull-request builds non-publishing, document the repository/Release URL for optional Obtainium tracking, and do not require a new app or repository.
