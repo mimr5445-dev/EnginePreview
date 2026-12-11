@@ -2456,6 +2456,7 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
                                          std::uint32_t imageIndex,
                                          const EnginePreview::EngineCore::Scene::Scene& scene,
                                          std::string_view overlayText,
+                                         const OverlayControls& overlayControls,
                                          std::string& error) {
     VkResult result = vkResetCommandBuffer(commandBuffer, 0);
     if (result != VK_SUCCESS) {
@@ -2615,14 +2616,49 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
                 vkCmdDraw(commandBuffer, 6, 1, 0, 0);
             }
         };
-        constexpr std::string_view cameraControlText =
+        constexpr std::string_view defaultCameraControlText =
             "SCENE -/+\nMODE -/+\nCAM -/+ SEL\nZOOM -/+\nSENS -/+ ADJ\nSPD -/+ ADJ\nFOCUS RESET";
-        constexpr std::string_view materialControlText =
+        constexpr std::string_view defaultActionPanelText =
             "MAT -/+ PICK\nROUGH -/+ ADJ\nMETAL -/+ ADJ\nDRAG ORBIT\nPINCH ZOOM";
+        const std::string_view cameraControlText = overlayControls.cameraPanelText.empty()
+            ? defaultCameraControlText : overlayControls.cameraPanelText;
+        const std::string_view actionPanelText = overlayControls.actionPanelText.empty()
+            ? defaultActionPanelText : overlayControls.actionPanelText;
         drawControlPanel(cameraControlText, overlayLayout.cameraPanelY,
                          overlayLayout.cameraPanelHeight);
-        drawControlPanel(materialControlText, overlayLayout.materialPanelY,
+        drawControlPanel(actionPanelText, overlayLayout.materialPanelY,
                          overlayLayout.materialPanelHeight);
+
+        const auto drawVehicleHint = [&](std::string_view text,
+                                         std::uint32_t originX,
+                                         std::uint32_t originY) {
+            if (text.empty() || originX >= swapchainExtent_.width ||
+                originY >= swapchainExtent_.height) {
+                return;
+            }
+            const OverlayPushConstants hintConstants = MakeOverlayPushConstants(
+                text, overlayLayout.vehicleControlScale, originX, originY);
+            vkCmdPushConstants(commandBuffer, pipelineLayout_,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, static_cast<std::uint32_t>(sizeof(hintConstants)), &hintConstants);
+            VkRect2D hintScissor{};
+            hintScissor.offset = {static_cast<std::int32_t>(originX),
+                                  static_cast<std::int32_t>(originY)};
+            hintScissor.extent.width = std::min(overlayLayout.vehicleControlWidth,
+                                                swapchainExtent_.width - originX);
+            hintScissor.extent.height = std::min(6u * overlayLayout.vehicleControlScale,
+                                                 swapchainExtent_.height - originY);
+            if (hintScissor.extent.width > 0 && hintScissor.extent.height > 0) {
+                vkCmdSetScissor(commandBuffer, 0, 1, &hintScissor);
+                vkCmdDraw(commandBuffer, 6, 1, 0, 0);
+            }
+        };
+        drawVehicleHint(overlayControls.vehicleSteeringText,
+                        overlayLayout.vehicleSteeringLabelX,
+                        overlayLayout.vehicleSteeringLabelY);
+        drawVehicleHint(overlayControls.vehiclePedalText,
+                        overlayLayout.vehiclePedalLabelX,
+                        overlayLayout.vehiclePedalLabelY);
     }
     vkCmdEndRenderPass(commandBuffer);
     if (timestampQueryPool_ != VK_NULL_HANDLE) {
@@ -2661,7 +2697,8 @@ bool VulkanRenderer::RecreateSwapchain(std::string& error) {
 
 FrameResult VulkanRenderer::Draw(const EnginePreview::EngineCore::Scene::Scene& scene,
                                  std::string_view overlayText,
-                                 std::string& error) {
+                                 std::string& error,
+                                 const OverlayControls& overlayControls) {
     error.clear();
     if (!ready_) {
         error = "Vulkan renderer is not ready.";
@@ -2705,7 +2742,8 @@ FrameResult VulkanRenderer::Draw(const EnginePreview::EngineCore::Scene::Scene& 
         return FrameResult::Error;
     }
 
-    if (!RecordCommandBuffer(commandBuffers_[imageIndex], imageIndex, scene, overlayText, error)) {
+    if (!RecordCommandBuffer(commandBuffers_[imageIndex], imageIndex, scene, overlayText,
+                              overlayControls, error)) {
         ready_ = false;
         return FrameResult::Error;
     }
