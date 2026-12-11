@@ -18,9 +18,11 @@
 #include "Graphics/Vulkan/OverlayLayout.h"
 #include "Graphics/Vulkan/VulkanRenderer.h"
 #include "Platform/Android/FallbackScreen.h"
+#include "Platform/Android/GameAudio.h"
 #include "Platform/Android/WarGame.h"
 
 #include <android/input.h>
+#include <android/keycodes.h>
 #include <android/log.h>
 #include <android_native_app_glue.h>
 #include <android/looper.h>
@@ -130,6 +132,7 @@ struct ActivityState {
     VehicleFollowCamera vehicleFollowCamera{};
     VehicleTouchController vehicleTouchController{};
     VfxManager vfx{};
+    GameAudio audio{};
     WarGame warGame{};
     GameTouchState gameTouch{};
     std::array<EnginePreview::EngineCore::Scene::SceneObjectId, kVfxLoopEffectCount>
@@ -175,7 +178,7 @@ void AndroidLogSink(LogLevel level, std::string_view message, void*) noexcept {
     const std::size_t safeLength = std::min(
         message.size(), static_cast<std::size_t>(std::numeric_limits<int>::max()));
     const char* text = message.data() == nullptr ? "" : message.data();
-    __android_log_print(AndroidPriority(level), "EnginePreview", "%.*s",
+    __android_log_print(AndroidPriority(level), "FrontlineCommand", "%.*s",
                         static_cast<int>(safeLength), text);
 }
 
@@ -1414,24 +1417,22 @@ bool HitGameActionPanel(const android_app* app, float x, float y,
     if (width <= 0 || height <= 0) {
         return false;
     }
-    const auto layout = EnginePreview::Graphics::Vulkan::CalculatePreviewOverlayLayout(
+    const auto layout = EnginePreview::Graphics::Vulkan::CalculateGameActionLayout(
         static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
-    const float left = static_cast<float>(
-        EnginePreview::Graphics::Vulkan::kOverlayTextMargin);
-    const float right = left + static_cast<float>(layout.controlWidth);
+    const float left = static_cast<float>(layout.x);
+    const float right = left + static_cast<float>(layout.width);
     if (x < left || x >= right ||
-        y < static_cast<float>(layout.materialPanelY) ||
-        y >= static_cast<float>(layout.materialPanelY + layout.materialPanelHeight)) {
+        y < static_cast<float>(layout.y) ||
+        y >= static_cast<float>(layout.y + layout.height)) {
         return false;
     }
-    const float rowHeight = static_cast<float>(6u * layout.scale);
     const std::size_t hitRow = static_cast<std::size_t>(
-        (y - static_cast<float>(layout.materialPanelY)) / rowHeight);
-    if (hitRow >= EnginePreview::Graphics::Vulkan::kMaterialControlRows) {
+        (y - static_cast<float>(layout.y)) / static_cast<float>(layout.rowHeight));
+    if (hitRow >= EnginePreview::Graphics::Vulkan::kGameActionRows) {
         return false;
     }
     row = hitRow;
-    rightHalf = x >= left + static_cast<float>(layout.controlWidth) * 0.5f;
+    rightHalf = x >= left + static_cast<float>(layout.width) * 0.5f;
     return true;
 }
 
@@ -1631,7 +1632,16 @@ std::int32_t OnGameInputEvent(android_app* app, const AInputEvent* event,
 
 std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
     auto* state = static_cast<ActivityState*>(app->userData);
-    if (state == nullptr || event == nullptr || AInputEvent_getType(event) != AINPUT_EVENT_TYPE_MOTION ||
+    if (state == nullptr || event == nullptr) {
+        return 0;
+    }
+    if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY &&
+        AKeyEvent_getKeyCode(event) == AKEYCODE_BACK &&
+        AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_UP &&
+        state->activePreviewSceneIndex == kGamePreviewScene) {
+        return state->warGame.HandleBack() ? 1 : 0;
+    }
+    if (AInputEvent_getType(event) != AINPUT_EVENT_TYPE_MOTION ||
         (AInputEvent_getSource(event) & AINPUT_SOURCE_CLASS_MASK) != AINPUT_SOURCE_CLASS_POINTER) {
         return 0;
     }
@@ -1858,12 +1868,14 @@ void OnAppCommand(android_app* app, std::int32_t command) {
         case APP_CMD_RESUME:
             state->engine.Resume();
             state->warGame.SetApplicationPaused(false);
+            state->audio.SetEnabled(state->warGame.SoundEnabled());
             state->resumed = true;
             state->fallbackDirty = true;
             break;
 
         case APP_CMD_PAUSE:
             state->warGame.SetApplicationPaused(true);
+            state->audio.SetEnabled(false);
             state->engine.Pause();
             state->engine.GetInput().Reset();
             state->cameraTouchController.Reset();
@@ -1881,12 +1893,14 @@ void OnAppCommand(android_app* app, std::int32_t command) {
         case APP_CMD_GAINED_FOCUS:
             state->focused = true;
             state->warGame.SetApplicationPaused(false);
+            state->audio.SetEnabled(state->warGame.SoundEnabled());
             state->fallbackDirty = true;
             break;
 
         case APP_CMD_LOST_FOCUS:
             state->focused = false;
             state->warGame.SetApplicationPaused(true);
+            state->audio.SetEnabled(false);
             state->engine.GetInput().Reset();
             state->cameraTouchController.Reset();
             state->vehicleTouchController.Reset();
@@ -2117,6 +2131,8 @@ void RunAndroidApp(android_app* app) {
         vfxProfile.lodFarDistance = 60.0f;
         vfxProfile.gpuSimulation = false;
         vfxProfile.dynamicLights = true;
+        state.audio.Initialize(app);
+        state.warGame.SetAudio(&state.audio);
         bool scenesReady = state.vfx.Initialize(vfxProfile) &&
             InitializePreviewScene(state) &&
             InitializeEarthScene(state) &&
@@ -2131,6 +2147,7 @@ void RunAndroidApp(android_app* app) {
                 state.warGame.SetProgressPath(progressPath);
                 state.warGame.LoadProgress(progressPath.c_str());
             }
+            state.audio.SetEnabled(state.warGame.SoundEnabled());
             SyncWarGameScene(state);
             scenesReady = ActivatePreviewScene(state, kGamePreviewScene);
         }
@@ -2274,6 +2291,8 @@ void RunAndroidApp(android_app* app) {
     }
 
     state.renderer.Shutdown();
+    state.warGame.Shutdown();
+    state.audio.Shutdown();
     state.vfx.Shutdown();
     state.engine.Shutdown();
     app->userData = nullptr;

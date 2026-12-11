@@ -32,12 +32,30 @@ TacticsGame::TacticsGame() {
 
 const std::array<ScenarioInfo, kScenarioCount>& TacticsGame::Scenarios() noexcept {
     static constexpr std::array<ScenarioInfo, kScenarioCount> scenarios{{
-        {ScenarioId::Valley, "VALLEY", "RIVER CROSSING",
-         "Cross the river, destroy the eastern force, and use artillery to break armor.", 240.0f},
-        {ScenarioId::Strait, "STRAIT", "NAVAL BLOCKADE",
-         "Control the channel with ships, drones, and coastal defenses.", 270.0f},
+        {ScenarioId::Valley, "VALLEY", "RIVER CROSS",
+         "Cross the river, destroy the eastern force, and use artillery to break armor.",
+         "ELIMINATE THE EASTERN FORCE", 240.0f, 150.0f,
+         MissionObjective::Annihilation},
+        {ScenarioId::Strait, "STRAIT", "BLOCKADE",
+         "Control the channel with ships, drones, and coastal defenses.",
+         "BREAK THE NAVAL BLOCKADE", 270.0f, 170.0f,
+         MissionObjective::Annihilation},
         {ScenarioId::Desert, "DESERT", "ARMORED STORM",
-         "Defeat the armored column in open desert. Air strikes are decisive.", 300.0f},
+         "Defeat the armored column in open desert. Air strikes are decisive.",
+         "DESTROY THE ARMORED COLUMN", 300.0f, 190.0f,
+         MissionObjective::Annihilation},
+        {ScenarioId::Canyon, "CANYON", "SIEGE LINE",
+         "Force a path through the highland corridor and silence the siege batteries.",
+         "CLEAR THE HIGHLAND PASS", 180.0f, 175.0f,
+         MissionObjective::Survival},
+        {ScenarioId::Harbor, "HARBOR", "BEACHHEAD",
+         "Land on the defended coast and establish a beachhead before time expires.",
+         "SECURE THE LANDING ZONE", 320.0f, 210.0f,
+         MissionObjective::Capture},
+        {ScenarioId::Citadel, "CITADEL", "FINAL BATTLE",
+         "Commit every available force and break the enemy's final garrison.",
+         "DEFEAT THE FINAL GARRISON", 360.0f, 240.0f,
+         MissionObjective::Annihilation},
     }};
     return scenarios;
 }
@@ -137,11 +155,44 @@ void TacticsGame::ResetToMenu() noexcept {
     speedMultiplier_ = 1.0f;
 }
 
+void TacticsGame::ShowCampaign() noexcept {
+    mode_ = GameMode::Campaign;
+    screen_ = GameScreen::Campaign;
+    events_.clear();
+}
+
+void TacticsGame::ShowSkirmish() noexcept {
+    mode_ = GameMode::Skirmish;
+    screen_ = GameScreen::Campaign;
+    events_.clear();
+}
+
+void TacticsGame::ShowBriefing(std::size_t scenarioIndex) noexcept {
+    if (scenarioIndex >= kScenarioCount || !IsScenarioUnlocked(scenarioIndex)) {
+        return;
+    }
+    scenario_ = static_cast<ScenarioId>(scenarioIndex);
+    screen_ = GameScreen::Briefing;
+    events_.clear();
+}
+
+void TacticsGame::ShowSettings() noexcept {
+    screen_ = GameScreen::Settings;
+    events_.clear();
+}
+
+void TacticsGame::ShowHelp() noexcept {
+    screen_ = GameScreen::Help;
+    events_.clear();
+}
+
 bool TacticsGame::StartScenario(ScenarioId scenario) noexcept {
     const auto index = static_cast<std::size_t>(scenario);
-    if (index >= kScenarioCount || !IsScenarioUnlocked(index)) {
+    if (index >= kScenarioCount ||
+        index >= static_cast<std::size_t>(unlockedScenarioCount_)) {
         return false;
     }
+    mode_ = GameMode::Campaign;
     scenario_ = scenario;
     return BuildScenario(scenario);
 }
@@ -151,6 +202,15 @@ bool TacticsGame::StartScenario(std::size_t scenarioIndex) noexcept {
         return false;
     }
     return StartScenario(static_cast<ScenarioId>(scenarioIndex));
+}
+
+bool TacticsGame::StartSkirmish(std::size_t scenarioIndex) noexcept {
+    if (scenarioIndex >= kScenarioCount) {
+        return false;
+    }
+    mode_ = GameMode::Skirmish;
+    scenario_ = static_cast<ScenarioId>(scenarioIndex);
+    return BuildScenario(scenario_);
 }
 
 void TacticsGame::RestartScenario() noexcept {
@@ -166,6 +226,12 @@ bool TacticsGame::BuildScenario(ScenarioId scenario) noexcept {
     nextUnitId_ = 1;
     selectedUnit_ = 0;
     kills_ = 0;
+    waveCount_ = 0;
+    captureProgress_ = 0.0f;
+    objective_ = Scenarios()[static_cast<std::size_t>(scenario)].objectiveType;
+    objectivePosition_ = CellCenter(
+        scenario == ScenarioId::Harbor ? 35 : 24, 16);
+    objectiveRadius_ = 4.0f;
     commandPoints_ = 55.0f;
     elapsedSeconds_ = 0.0f;
     accumulator_ = 0.0f;
@@ -246,7 +312,7 @@ bool TacticsGame::BuildScenario(ScenarioId scenario) noexcept {
         SpawnUnit(UnitType::Infantry, Faction::Red, 39, 17);
         SpawnUnit(UnitType::Sam, Faction::Red, 37, 6);
         SpawnUnit(UnitType::Rocket, Faction::Red, 42, 24);
-    } else {
+    } else if (scenario == ScenarioId::Desert) {
         for (int row = 2; row <= 7; ++row) {
             for (int column = 20; column <= 27; ++column) {
                 terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
@@ -283,8 +349,163 @@ bool TacticsGame::BuildScenario(ScenarioId scenario) noexcept {
         SpawnUnit(UnitType::Artillery, Faction::Red, 44, 17);
         SpawnUnit(UnitType::Rocket, Faction::Red, 43, 27);
         SpawnUnit(UnitType::Sam, Faction::Red, 38, 5);
+    } else if (scenario == ScenarioId::Canyon) {
+        for (int row = 0; row < kBattlefieldRows; ++row) {
+            if (row < 13 || row > 19) {
+                for (int column = 18; column <= 22; ++column) {
+                    terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
+                        TerrainType::Water;
+                }
+            }
+        }
+        for (int row = 0; row < kBattlefieldRows; ++row) {
+            for (int column = 27; column <= 30; ++column) {
+                terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
+                    TerrainType::Mountain;
+            }
+        }
+        for (int row = 12; row <= 19; ++row) {
+            for (int column = 27; column <= 30; ++column) {
+                terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
+                    TerrainType::Land;
+            }
+        }
+        SpawnUnit(UnitType::Infantry, Faction::Blue, 3, 10);
+        SpawnUnit(UnitType::Infantry, Faction::Blue, 3, 16);
+        SpawnUnit(UnitType::Infantry, Faction::Blue, 4, 22);
+        SpawnUnit(UnitType::Armored, Faction::Blue, 5, 14);
+        SpawnUnit(UnitType::Tank, Faction::Blue, 6, 8);
+        SpawnUnit(UnitType::Tank, Faction::Blue, 6, 24);
+        SpawnUnit(UnitType::Artillery, Faction::Blue, 3, 27);
+        SpawnUnit(UnitType::Rocket, Faction::Blue, 2, 6);
+        SpawnUnit(UnitType::Drone, Faction::Blue, 9, 15);
+        SpawnUnit(UnitType::Sam, Faction::Blue, 5, 12);
+
+        SpawnUnit(UnitType::Infantry, Faction::Red, 42, 9);
+        SpawnUnit(UnitType::Infantry, Faction::Red, 43, 16);
+        SpawnUnit(UnitType::Infantry, Faction::Red, 42, 23);
+        SpawnUnit(UnitType::Armored, Faction::Red, 44, 13);
+        SpawnUnit(UnitType::Tank, Faction::Red, 41, 20);
+        SpawnUnit(UnitType::Artillery, Faction::Red, 45, 8);
+        SpawnUnit(UnitType::Artillery, Faction::Red, 45, 24);
+        SpawnUnit(UnitType::Rocket, Faction::Red, 44, 27);
+        SpawnUnit(UnitType::Sam, Faction::Red, 40, 5);
+        SpawnUnit(UnitType::Sam, Faction::Red, 40, 26);
+    } else if (scenario == ScenarioId::Harbor) {
+        for (int row = 0; row < kBattlefieldRows; ++row) {
+            for (int column = 24; column <= 33; ++column) {
+                terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
+                    TerrainType::Water;
+            }
+        }
+        for (int row = 14; row <= 17; ++row) {
+            for (int column = 24; column <= 33; ++column) {
+                terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
+                    TerrainType::Land;
+            }
+        }
+        for (int row = 0; row < kBattlefieldRows; ++row) {
+            for (int column = 17; column <= 20; ++column) {
+                terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
+                    TerrainType::Mountain;
+            }
+        }
+        for (int row = 12; row <= 19; ++row) {
+            for (int column = 17; column <= 20; ++column) {
+                terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
+                    TerrainType::Land;
+            }
+        }
+        SpawnUnit(UnitType::Warship, Faction::Blue, 27, 8);
+        SpawnUnit(UnitType::Warship, Faction::Blue, 27, 12);
+        SpawnUnit(UnitType::Warship, Faction::Blue, 27, 20);
+        SpawnUnit(UnitType::Warship, Faction::Blue, 27, 24);
+        SpawnUnit(UnitType::Infantry, Faction::Blue, 4, 12);
+        SpawnUnit(UnitType::Infantry, Faction::Blue, 4, 18);
+        SpawnUnit(UnitType::Armored, Faction::Blue, 5, 15);
+        SpawnUnit(UnitType::Tank, Faction::Blue, 7, 10);
+        SpawnUnit(UnitType::Artillery, Faction::Blue, 3, 23);
+        SpawnUnit(UnitType::Rocket, Faction::Blue, 2, 8);
+        SpawnUnit(UnitType::Drone, Faction::Blue, 10, 15);
+        SpawnUnit(UnitType::Sam, Faction::Blue, 5, 6);
+
+        SpawnUnit(UnitType::Warship, Faction::Red, 27, 4);
+        SpawnUnit(UnitType::Warship, Faction::Red, 27, 27);
+        SpawnUnit(UnitType::Infantry, Faction::Red, 39, 10);
+        SpawnUnit(UnitType::Infantry, Faction::Red, 40, 17);
+        SpawnUnit(UnitType::Infantry, Faction::Red, 44, 24);
+        SpawnUnit(UnitType::Armored, Faction::Red, 41, 15);
+        SpawnUnit(UnitType::Tank, Faction::Red, 38, 20);
+        SpawnUnit(UnitType::Artillery, Faction::Red, 44, 7);
+        SpawnUnit(UnitType::Rocket, Faction::Red, 42, 27);
+        SpawnUnit(UnitType::Sam, Faction::Red, 37, 5);
+        SpawnUnit(UnitType::Sam, Faction::Red, 37, 26);
+    } else {
+        for (int row = 0; row < kBattlefieldRows; ++row) {
+            for (int column = 19; column <= 21; ++column) {
+                terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
+                    TerrainType::Mountain;
+            }
+        }
+        for (int row = 9; row <= 15; ++row) {
+            for (int column = 19; column <= 21; ++column) {
+                terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
+                    TerrainType::Land;
+            }
+        }
+        for (int row = 24; row <= 29; ++row) {
+            for (int column = 19; column <= 21; ++column) {
+                terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
+                    TerrainType::Land;
+            }
+        }
+        for (int row = 4; row <= 10; ++row) {
+            for (int column = 38; column <= 42; ++column) {
+                terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
+                    TerrainType::Mountain;
+            }
+        }
+        for (int row = 22; row <= 27; ++row) {
+            for (int column = 38; column <= 42; ++column) {
+                terrain_[static_cast<std::size_t>(CellIndex(column, row))] =
+                    TerrainType::Mountain;
+            }
+        }
+        SpawnUnit(UnitType::Tank, Faction::Blue, 5, 8);
+        SpawnUnit(UnitType::Tank, Faction::Blue, 5, 22);
+        SpawnUnit(UnitType::Tank, Faction::Blue, 6, 14);
+        SpawnUnit(UnitType::Tank, Faction::Blue, 6, 27);
+        SpawnUnit(UnitType::Armored, Faction::Blue, 7, 13);
+        SpawnUnit(UnitType::Armored, Faction::Blue, 7, 18);
+        SpawnUnit(UnitType::Infantry, Faction::Blue, 4, 11);
+        SpawnUnit(UnitType::Infantry, Faction::Blue, 4, 20);
+        SpawnUnit(UnitType::Infantry, Faction::Blue, 8, 26);
+        SpawnUnit(UnitType::Artillery, Faction::Blue, 2, 15);
+        SpawnUnit(UnitType::Artillery, Faction::Blue, 3, 27);
+        SpawnUnit(UnitType::Rocket, Faction::Blue, 2, 5);
+        SpawnUnit(UnitType::Drone, Faction::Blue, 10, 14);
+        SpawnUnit(UnitType::Sam, Faction::Blue, 5, 25);
+
+        SpawnUnit(UnitType::Tank, Faction::Red, 43, 8);
+        SpawnUnit(UnitType::Tank, Faction::Red, 43, 22);
+        SpawnUnit(UnitType::Armored, Faction::Red, 44, 12);
+        SpawnUnit(UnitType::Armored, Faction::Red, 44, 19);
+        SpawnUnit(UnitType::Infantry, Faction::Red, 44, 7);
+        SpawnUnit(UnitType::Infantry, Faction::Red, 44, 24);
+        SpawnUnit(UnitType::Artillery, Faction::Red, 45, 15);
+        SpawnUnit(UnitType::Artillery, Faction::Red, 45, 27);
+        SpawnUnit(UnitType::Rocket, Faction::Red, 44, 5);
+        SpawnUnit(UnitType::Drone, Faction::Red, 38, 16);
+        SpawnUnit(UnitType::Sam, Faction::Red, 44, 3);
+        SpawnUnit(UnitType::Sam, Faction::Red, 40, 28);
     }
 
+    startingBlueCount_ = 0;
+    for (const Unit& unit : units_) {
+        if (unit.faction == Faction::Blue) {
+            ++startingBlueCount_;
+        }
+    }
     screen_ = GameScreen::Playing;
     SelectNextUnit();
     return true;
@@ -298,8 +519,18 @@ void TacticsGame::SpawnUnit(UnitType type, Faction faction,
     unit.type = type;
     unit.faction = faction;
     unit.position = CellCenter(column, row);
-    unit.maxHealth = stats.maxHealth;
-    unit.health = stats.maxHealth;
+    float healthScale = 1.0f;
+    if (faction == Faction::Red) {
+        healthScale = difficulty_ == Difficulty::Easy
+                          ? 0.85f
+                          : (difficulty_ == Difficulty::Hard ? 1.08f : 1.0f);
+    } else {
+        healthScale = difficulty_ == Difficulty::Easy
+                          ? 1.15f
+                          : (difficulty_ == Difficulty::Hard ? 1.00f : 1.0f);
+    }
+    unit.maxHealth = stats.maxHealth * healthScale;
+    unit.health = unit.maxHealth;
     unit.attackCooldown = RandomRange(0.0f, stats.cooldownSeconds);
     unit.path.reserve(96);
     units_.push_back(std::move(unit));
@@ -330,7 +561,58 @@ const Unit* TacticsGame::SelectedUnit() const noexcept {
 }
 
 bool TacticsGame::IsScenarioUnlocked(std::size_t index) const noexcept {
-    return index < static_cast<std::size_t>(unlockedScenarioCount_);
+    return mode_ == GameMode::Skirmish
+        ? index < static_cast<std::size_t>(kScenarioCount)
+        : index < static_cast<std::size_t>(unlockedScenarioCount_);
+}
+
+const char* TacticsGame::DifficultyName(Difficulty difficulty) noexcept {
+    switch (difficulty) {
+    case Difficulty::Easy:
+        return "EASY";
+    case Difficulty::Hard:
+        return "HARD";
+    default:
+        return "NORMAL";
+    }
+}
+
+int TacticsGame::BlueLosses() const noexcept {
+    int alive = 0;
+    for (const Unit& unit : units_) {
+        if (unit.faction == Faction::Blue && unit.alive) {
+            ++alive;
+        }
+    }
+    return std::max(0, startingBlueCount_ - alive);
+}
+
+int TacticsGame::StarsEarned() const noexcept {
+    if (!IsMissionWon() || startingBlueCount_ <= 0) {
+        return 0;
+    }
+    const float survival = static_cast<float>(startingBlueCount_ - BlueLosses()) /
+                           static_cast<float>(startingBlueCount_);
+    int stars = 1;
+    if (survival >= 0.55f) {
+        ++stars;
+    }
+    const float par = Scenarios()[static_cast<std::size_t>(scenario_)].parTimeSeconds;
+    if (elapsedSeconds_ <= par) {
+        ++stars;
+    }
+    return stars;
+}
+
+int TacticsGame::Score() const noexcept {
+    const int killScore = kills_ * 100;
+    const int timeBonus = static_cast<int>(std::max(0.0f, timeRemaining_)) * 10;
+    const int survivalBonus = (startingBlueCount_ - BlueLosses()) * 250;
+    const int difficultyBonus = difficulty_ == Difficulty::Hard
+                                    ? 1500
+                                    : (difficulty_ == Difficulty::Easy ? 0 : 750);
+    return (killScore + timeBonus + survivalBonus + difficultyBonus) *
+           std::max(1, StarsEarned());
 }
 
 void TacticsGame::SetUnlockedScenarioCount(int count) noexcept {
@@ -446,6 +728,20 @@ bool TacticsGame::SelectNextUnit() noexcept {
     return true;
 }
 
+bool TacticsGame::StopSelectedUnit() noexcept {
+    Unit* const selected = MutableUnit(selectedUnit_);
+    if (selected == nullptr || !selected->alive ||
+        selected->faction != Faction::Blue) {
+        return false;
+    }
+    selected->path.clear();
+    selected->nextWaypoint = 0;
+    selected->targetUnit = 0;
+    selected->explicitAttack = false;
+    selected->aiRepathSeconds = 0.0f;
+    return true;
+}
+
 bool TacticsGame::ArmStrike() noexcept {
     if (screen_ != GameScreen::Playing || commandPoints_ + 1.0e-4f < kStrikeCost) {
         return false;
@@ -505,6 +801,8 @@ void TacticsGame::Update(double deltaSeconds) noexcept {
         }
         UpdateProjectiles(kSimulationStepSeconds);
         UpdateStrikes(kSimulationStepSeconds);
+        UpdateReinforcements();
+        UpdateObjective(kSimulationStepSeconds);
         CheckEndConditions();
     }
     if (steps == 60 && accumulator_ >= kSimulationStepSeconds) {
@@ -515,15 +813,42 @@ void TacticsGame::Update(double deltaSeconds) noexcept {
 std::uint32_t TacticsGame::NearestEnemy(const Unit& unit,
                                         float maximumDistance) const noexcept {
     std::uint32_t result = 0;
-    float bestDistance = maximumDistance;
+    float bestScore = maximumDistance;
+    const UnitStats attackerStats = StatsFor(unit.type);
     for (const Unit& candidate : units_) {
         if (!candidate.alive || candidate.faction == unit.faction ||
             candidate.faction == Faction::Neutral) {
             continue;
         }
         const float distance = DistanceXZ(unit.position, candidate.position);
-        if (distance <= bestDistance) {
-            bestDistance = distance;
+        if (distance > maximumDistance) {
+            continue;
+        }
+        const UnitStats candidateStats = StatsFor(candidate.type);
+        float preference = 1.0f;
+        if (candidateStats.domain == UnitDomain::Air) {
+            if (unit.type == UnitType::Sam) {
+                preference = 0.30f;
+            } else if (unit.type == UnitType::Drone) {
+                preference = 0.75f;
+            } else {
+                preference = 1.65f;
+            }
+        } else if (candidateStats.domain == UnitDomain::Sea) {
+            preference = attackerStats.domain == UnitDomain::Sea ? 0.45f : 1.20f;
+        }
+        if ((unit.type == UnitType::Artillery || unit.type == UnitType::Rocket) &&
+            (candidate.type == UnitType::Artillery ||
+             candidate.type == UnitType::Sam)) {
+            preference *= 0.65f;
+        }
+        if (unit.type == UnitType::Sam &&
+            candidateStats.domain != UnitDomain::Air) {
+            preference *= 1.25f;
+        }
+        const float score = distance * preference;
+        if (score < bestScore) {
+            bestScore = score;
             result = candidate.id;
         }
     }
@@ -561,8 +886,13 @@ void TacticsGame::UpdateUnit(Unit& unit, float deltaSeconds) noexcept {
         const UnitStats targetStats = StatsFor(target->type);
         const float distance = DistanceXZ(unit.position, target->position);
         if (distance <= stats.attackRange + targetStats.radius) {
-            unit.path.clear();
-            unit.nextWaypoint = 0;
+            // A blue unit on a player movement order stops to defend itself
+            // without losing the order. Once the attacker is gone it resumes
+            // the planned route instead of becoming stuck in place.
+            if (unit.faction == Faction::Red || unit.explicitAttack) {
+                unit.path.clear();
+                unit.nextWaypoint = 0;
+            }
             const float dx = target->position.x - unit.position.x;
             const float dz = target->position.z - unit.position.z;
             if (std::abs(dx) + std::abs(dz) > 1.0e-4f) {
@@ -626,7 +956,17 @@ void TacticsGame::FireAt(Unit& unit, Unit& target) noexcept {
     projectile.faction = unit.faction;
     projectile.sourceType = unit.type;
     projectile.speed = stats.projectileSpeed;
-    projectile.damage = stats.damage;
+    float damageScale = 1.0f;
+    if (unit.faction == Faction::Red) {
+        damageScale = difficulty_ == Difficulty::Easy
+                          ? 0.75f
+                          : (difficulty_ == Difficulty::Hard ? 1.00f : 1.0f);
+    } else {
+        damageScale = difficulty_ == Difficulty::Easy
+                          ? 1.20f
+                          : (difficulty_ == Difficulty::Hard ? 1.00f : 1.0f);
+    }
+    projectile.damage = stats.damage * damageScale;
     projectile.areaRadius = stats.impactRadius;
     projectile.lifetime = 4.0f;
     projectiles_.push_back(projectile);
@@ -753,20 +1093,125 @@ void TacticsGame::UpdateStrikes(float deltaSeconds) noexcept {
         strikes_.end());
 }
 
+int TacticsGame::ScheduledWaveCount() const noexcept {
+    if (scenario_ == ScenarioId::Canyon) {
+        return 3;
+    }
+    if (scenario_ == ScenarioId::Harbor) {
+        return 1;
+    }
+    if (scenario_ == ScenarioId::Citadel) {
+        return 3;
+    }
+    return 0;
+}
+
+void TacticsGame::UpdateReinforcements() noexcept {
+    const int scheduled = ScheduledWaveCount();
+    if (scheduled <= 0 || waveCount_ >= scheduled) {
+        return;
+    }
+    int desiredWaves = 0;
+    if (scenario_ == ScenarioId::Canyon) {
+        desiredWaves = std::min(scheduled, static_cast<int>(elapsedSeconds_ / 45.0f));
+    } else if (scenario_ == ScenarioId::Harbor) {
+        desiredWaves = elapsedSeconds_ >= 75.0f ? 1 : 0;
+    } else if (scenario_ == ScenarioId::Citadel) {
+        desiredWaves = std::min(scheduled, static_cast<int>(elapsedSeconds_ / 55.0f));
+    }
+    while (waveCount_ < desiredWaves) {
+        ++waveCount_;
+        Math::Vector3 eventPosition = CellCenter(44, 16);
+        if (scenario_ == ScenarioId::Canyon) {
+            const int row = 6 + waveCount_ * 6;
+            SpawnUnit(UnitType::Infantry, Faction::Red, 45, row);
+            SpawnUnit(UnitType::Armored, Faction::Red, 44, row + 1);
+            if (waveCount_ == 3) {
+                SpawnUnit(UnitType::Tank, Faction::Red, 44, 25);
+            }
+            // Relief columns keep the long survival mission sustainable.
+            SpawnUnit(UnitType::Armored, Faction::Blue, 2, 10 + waveCount_ * 4);
+            SpawnUnit(UnitType::Infantry, Faction::Blue, 2, 23 - waveCount_ * 2);
+            eventPosition = CellCenter(45, row);
+        } else if (scenario_ == ScenarioId::Harbor) {
+            SpawnUnit(UnitType::Warship, Faction::Red, 27, 4);
+            SpawnUnit(UnitType::Warship, Faction::Red, 27, 27);
+            SpawnUnit(UnitType::Drone, Faction::Red, 42, 16);
+            eventPosition = CellCenter(27, 16);
+        } else if (scenario_ == ScenarioId::Citadel) {
+            const int row = waveCount_ % 2 == 0 ? 22 : 9;
+            SpawnUnit(UnitType::Tank, Faction::Red, 45, row);
+            SpawnUnit(UnitType::Infantry, Faction::Red, 45, row + 2);
+            SpawnUnit(UnitType::Drone, Faction::Red, 42, 16);
+            if (waveCount_ >= 2) {
+                SpawnUnit(UnitType::Rocket, Faction::Red, 45, 27);
+            }
+            if (waveCount_ == 3) {
+                SpawnUnit(UnitType::Armored, Faction::Red, 43, 15);
+                SpawnUnit(UnitType::Sam, Faction::Red, 45, 5);
+            }
+            // The final campaign battle is a meeting engagement, not a
+            // hopeless last stand: fresh allied armor arrives with each wave.
+            SpawnUnit(UnitType::Tank, Faction::Blue, 2, waveCount_ == 2 ? 22 : 9);
+            SpawnUnit(UnitType::Armored, Faction::Blue, 2, 16);
+            eventPosition = CellCenter(45, row);
+        }
+        AddEvent(GameEvent::Type::WaveIncoming, eventPosition, 5.0f,
+                 Faction::Red, UnitType::Infantry);
+    }
+}
+
+void TacticsGame::UpdateObjective(float deltaSeconds) noexcept {
+    if (objective_ != MissionObjective::Capture) {
+        return;
+    }
+    bool blueInside = false;
+    bool redInside = false;
+    const float radiusSquared = objectiveRadius_ * objectiveRadius_;
+    for (const Unit& unit : units_) {
+        if (!unit.alive) {
+            continue;
+        }
+        const float dx = unit.position.x - objectivePosition_.x;
+        const float dz = unit.position.z - objectivePosition_.z;
+        if (dx * dx + dz * dz > radiusSquared) {
+            continue;
+        }
+        blueInside = blueInside || unit.faction == Faction::Blue;
+        redInside = redInside || unit.faction == Faction::Red;
+    }
+    if (blueInside && !redInside) {
+        captureProgress_ = std::min(CaptureRequiredSeconds(),
+                                    captureProgress_ + deltaSeconds);
+    } else {
+        captureProgress_ = std::max(0.0f, captureProgress_ - deltaSeconds * 0.5f);
+    }
+}
+
 void TacticsGame::CheckEndConditions() noexcept {
     if (screen_ != GameScreen::Playing) {
         return;
     }
     const std::size_t red = AliveCount(Faction::Red);
     const std::size_t blue = AliveCount(Faction::Blue);
-    if (red == 0) {
+    const bool allWavesArrived = waveCount_ >= ScheduledWaveCount();
+    const bool captured = objective_ == MissionObjective::Capture &&
+                          captureProgress_ + 1.0e-4f >= CaptureRequiredSeconds();
+    const bool survived = objective_ == MissionObjective::Survival &&
+                          timeRemaining_ <= 0.0f && blue > 0;
+    if ((red == 0 && allWavesArrived) || captured || survived) {
         screen_ = GameScreen::Victory;
         selectedUnit_ = 0;
         strikeArmed_ = false;
-        const int unlocked = static_cast<int>(scenario_) + 2;
-        unlockedScenarioCount_ = std::max(unlockedScenarioCount_, std::min(unlocked, kScenarioCount));
+        if (mode_ == GameMode::Campaign) {
+            const int unlocked = static_cast<int>(scenario_) + 2;
+            unlockedScenarioCount_ =
+                std::max(unlockedScenarioCount_, std::min(unlocked, kScenarioCount));
+        }
         AddEvent(GameEvent::Type::Victory, {}, 0.0f, Faction::Blue, UnitType::Infantry);
-    } else if (blue == 0 || timeRemaining_ <= 0.0f) {
+    } else if (blue == 0 ||
+               (timeRemaining_ <= 0.0f &&
+                objective_ != MissionObjective::Survival)) {
         screen_ = GameScreen::Defeat;
         selectedUnit_ = 0;
         strikeArmed_ = false;

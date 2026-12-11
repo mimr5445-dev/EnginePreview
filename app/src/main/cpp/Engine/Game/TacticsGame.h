@@ -14,20 +14,38 @@ inline constexpr int kBattlefieldRows = 32;
 inline constexpr float kBattlefieldCellSize = 2.0f;
 inline constexpr float kSimulationStepSeconds = 1.0f / 60.0f;
 inline constexpr float kStrikeCost = 40.0f;
-inline constexpr int kScenarioCount = 3;
+inline constexpr int kScenarioCount = 6;
 
 enum class GameScreen : std::uint8_t {
     MainMenu,
+    Campaign,
+    Briefing,
+    Settings,
+    Help,
     Playing,
     Paused,
     Victory,
     Defeat,
 };
 
+enum class Difficulty : std::uint8_t {
+    Easy,
+    Normal,
+    Hard,
+};
+
+enum class GameMode : std::uint8_t {
+    Campaign,
+    Skirmish,
+};
+
 enum class ScenarioId : std::uint8_t {
     Valley = 0,
     Strait = 1,
     Desert = 2,
+    Canyon = 3,
+    Harbor = 4,
+    Citadel = 5,
 };
 
 enum class Faction : std::uint8_t {
@@ -57,6 +75,12 @@ enum class TerrainType : std::uint8_t {
     Land,
     Water,
     Mountain,
+};
+
+enum class MissionObjective : std::uint8_t {
+    Annihilation,
+    Survival,
+    Capture,
 };
 
 struct Unit final {
@@ -106,6 +130,7 @@ struct GameEvent final {
         StrikeOrdered,
         Victory,
         Defeat,
+        WaveIncoming,
     };
 
     Type type = Type::Impact;
@@ -120,7 +145,10 @@ struct ScenarioInfo final {
     const char* name = "";
     const char* region = "";
     const char* briefing = "";
+    const char* objective = "";
     float timeLimitSeconds = 240.0f;
+    float parTimeSeconds = 180.0f;
+    MissionObjective objectiveType = MissionObjective::Annihilation;
 };
 
 struct UnitStats final {
@@ -142,14 +170,21 @@ public:
     TacticsGame();
 
     void ResetToMenu() noexcept;
+    void ShowCampaign() noexcept;
+    void ShowSkirmish() noexcept;
+    void ShowBriefing(std::size_t scenarioIndex) noexcept;
+    void ShowSettings() noexcept;
+    void ShowHelp() noexcept;
     bool StartScenario(ScenarioId scenario) noexcept;
     bool StartScenario(std::size_t scenarioIndex) noexcept;
+    bool StartSkirmish(std::size_t scenarioIndex) noexcept;
     void RestartScenario() noexcept;
     void Update(double deltaSeconds) noexcept;
 
     bool SelectAt(const Math::Vector3& worldPoint, float extraRadius = 1.0f) noexcept;
     bool CommandAt(const Math::Vector3& worldPoint) noexcept;
     bool SelectNextUnit() noexcept;
+    bool StopSelectedUnit() noexcept;
     bool ArmStrike() noexcept;
     void CancelStrike() noexcept;
     void TogglePause() noexcept;
@@ -189,6 +224,26 @@ public:
     bool IsScenarioUnlocked(std::size_t index) const noexcept;
     void SetUnlockedScenarioCount(int count) noexcept;
 
+    GameMode Mode() const noexcept { return mode_; }
+    void SetMode(GameMode mode) noexcept { mode_ = mode; }
+    std::size_t SelectedScenarioIndex() const noexcept {
+        return static_cast<std::size_t>(scenario_);
+    }
+    Difficulty CurrentDifficulty() const noexcept { return difficulty_; }
+    void SetDifficulty(Difficulty difficulty) noexcept { difficulty_ = difficulty; }
+    static const char* DifficultyName(Difficulty difficulty) noexcept;
+    int StartingBlueCount() const noexcept { return startingBlueCount_; }
+    int BlueLosses() const noexcept;
+    int StarsEarned() const noexcept;
+    int Score() const noexcept;
+    bool IsMissionWon() const noexcept { return screen_ == GameScreen::Victory; }
+    MissionObjective Objective() const noexcept { return objective_; }
+    float CaptureProgress() const noexcept { return captureProgress_; }
+    float CaptureRequiredSeconds() const noexcept { return 10.0f; }
+    Math::Vector3 ObjectivePosition() const noexcept { return objectivePosition_; }
+    float ObjectiveRadius() const noexcept { return objectiveRadius_; }
+    int WaveCount() const noexcept { return waveCount_; }
+
 private:
     bool BuildScenario(ScenarioId scenario) noexcept;
     void SpawnUnit(UnitType type, Faction faction, int column, int row) noexcept;
@@ -207,6 +262,9 @@ private:
     void UpdateStrikes(float deltaSeconds) noexcept;
     void ApplyDamage(Unit& target, float damage, Faction sourceFaction,
                      UnitType sourceType, float areaRadius) noexcept;
+    void UpdateReinforcements() noexcept;
+    void UpdateObjective(float deltaSeconds) noexcept;
+    int ScheduledWaveCount() const noexcept;
     void CheckEndConditions() noexcept;
     float RandomRange(float minimum, float maximum) noexcept;
     void AddEvent(GameEvent::Type type, const Math::Vector3& position, float radius,
@@ -214,6 +272,8 @@ private:
 
     GameScreen screen_ = GameScreen::MainMenu;
     ScenarioId scenario_ = ScenarioId::Valley;
+    GameMode mode_ = GameMode::Campaign;
+    Difficulty difficulty_ = Difficulty::Normal;
     std::vector<TerrainType> terrain_{};
     std::vector<Unit> units_{};
     std::vector<Projectile> projectiles_{};
@@ -228,7 +288,13 @@ private:
     float speedMultiplier_ = 1.0f;
     float accumulator_ = 0.0f;
     int kills_ = 0;
+    int startingBlueCount_ = 0;
     int unlockedScenarioCount_ = 1;
+    int waveCount_ = 0;
+    MissionObjective objective_ = MissionObjective::Annihilation;
+    Math::Vector3 objectivePosition_{};
+    float objectiveRadius_ = 0.0f;
+    float captureProgress_ = 0.0f;
     bool strikeArmed_ = false;
 };
 

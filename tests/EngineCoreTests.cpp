@@ -455,6 +455,17 @@ void TestPreviewOverlayLayout() {
                kOverlayTextMargin <= 1920u);
     assert(highDensity.vehicleControlScale > compact.vehicleControlScale);
     assert(highDensity.vehiclePedalLabelX == highDensity.vehicleSteeringLabelX);
+
+    const auto gameCompact = EnginePreview::Graphics::Vulkan::CalculateGameActionLayout(
+        800u, 360u);
+    assert(gameCompact.scale == 2u);
+    assert(gameCompact.rowHeight >= 36u);
+    assert(gameCompact.y + gameCompact.height + kOverlayTextMargin <= 360u);
+    const auto gameLarge = EnginePreview::Graphics::Vulkan::CalculateGameActionLayout(
+        1080u, 1920u);
+    assert(gameLarge.scale == 3u);
+    assert(gameLarge.rowHeight > gameCompact.rowHeight);
+    assert(gameLarge.y + gameLarge.height + kOverlayTextMargin <= 1920u);
 }
 
 void TestCameraProjectionAndMultipleCameras() {
@@ -1243,6 +1254,45 @@ void TestTacticsGame() {
     assert(game.AliveCount(Faction::Blue) > 0);
     assert(game.AliveCount(Faction::Red) > 0);
 
+    TacticsGame flow;
+    flow.ShowCampaign();
+    assert(flow.Screen() == GameScreen::Campaign);
+    assert(flow.Mode() == GameMode::Campaign);
+    flow.ShowBriefing(0);
+    assert(flow.Screen() == GameScreen::Briefing);
+    flow.ShowSkirmish();
+    assert(flow.Screen() == GameScreen::Campaign);
+    assert(flow.Mode() == GameMode::Skirmish);
+    flow.ShowSettings();
+    assert(flow.Screen() == GameScreen::Settings);
+    flow.ShowHelp();
+    assert(flow.Screen() == GameScreen::Help);
+    flow.SetDifficulty(Difficulty::Easy);
+    assert(flow.CurrentDifficulty() == Difficulty::Easy);
+    flow.SetDifficulty(Difficulty::Hard);
+    assert(flow.CurrentDifficulty() == Difficulty::Hard);
+    assert(std::string_view(TacticsGame::DifficultyName(Difficulty::Easy)) == "EASY");
+
+    TacticsGame easy;
+    easy.SetDifficulty(Difficulty::Easy);
+    assert(easy.StartScenario(ScenarioId::Valley));
+    const UnitStats easyStats = TacticsGame::StatsFor(UnitType::Tank);
+    const Unit* easyTank = nullptr;
+    for (const Unit& unit : easy.Units()) {
+        if (unit.faction == Faction::Blue && unit.type == UnitType::Tank) {
+            easyTank = &unit;
+            break;
+        }
+    }
+    assert(easyTank != nullptr);
+    assert(easyTank->maxHealth > easyStats.maxHealth);
+
+    assert(TacticsGame::Scenarios().size() == static_cast<std::size_t>(kScenarioCount));
+    assert(kScenarioCount == 6);
+    assert(TacticsGame::Scenarios()[3].objectiveType == MissionObjective::Survival);
+    assert(TacticsGame::Scenarios()[4].objectiveType == MissionObjective::Capture);
+    assert(TacticsGame::Scenarios()[5].objectiveType == MissionObjective::Annihilation);
+
     const Unit* firstBlue = nullptr;
     const Unit* firstRed = nullptr;
     for (const Unit& unit : game.Units()) {
@@ -1319,57 +1369,154 @@ void TestTacticsGame() {
     assert(first.AliveCount(Faction::Red) == second.AliveCount(Faction::Red));
     assert(NearlyEqual(first.TimeRemainingSeconds(), second.TimeRemainingSeconds()));
 
-    // A complete mission must be winnable through the public order interface.
-    TacticsGame mission;
-    mission.SetUnlockedScenarioCount(kScenarioCount);
-    assert(mission.StartScenario(ScenarioId::Valley));
-    mission.SetSpeed(2.0f);
-    float nextOrder = 0.0f;
-    int guard = 0;
-    while (mission.Screen() == GameScreen::Playing && guard++ < 40000) {
-        if (mission.ElapsedSeconds() >= nextOrder) {
-            nextOrder = mission.ElapsedSeconds() + 1.0f;
-            for (const Unit& unit : mission.Units()) {
+    // Every campaign mission must be winnable through the public order API.
+    for (std::size_t scenarioIndex = 0;
+         scenarioIndex < static_cast<std::size_t>(kScenarioCount);
+         ++scenarioIndex) {
+        TacticsGame mission;
+        mission.SetUnlockedScenarioCount(kScenarioCount);
+        assert(mission.StartScenario(scenarioIndex));
+        assert(mission.Objective() == TacticsGame::Scenarios()[scenarioIndex].objectiveType);
+        for (const Unit& unit : mission.Units()) {
+            const TerrainType terrain = mission.TerrainAtWorld(unit.position);
+            const UnitDomain domain = TacticsGame::StatsFor(unit.type).domain;
+            if (domain == UnitDomain::Land) {
+                assert(terrain == TerrainType::Land);
+            } else if (domain == UnitDomain::Sea) {
+                assert(terrain == TerrainType::Water);
+            }
+        }
+        mission.SetSpeed(2.0f);
+        float nextOrder = 0.0f;
+        int guard = 0;
+        while (mission.Screen() == GameScreen::Playing && guard++ < 60000) {
+            if (mission.ElapsedSeconds() >= nextOrder) {
+                nextOrder = mission.ElapsedSeconds() + 1.0f;
+                for (const Unit& unit : mission.Units()) {
+                    if (!unit.alive || unit.faction != Faction::Blue) {
+                        continue;
+                    }
+                    const Unit* target = nullptr;
+                    float bestDistance = std::numeric_limits<float>::max();
+                    for (const Unit& candidate : mission.Units()) {
+                        if (!candidate.alive || candidate.faction != Faction::Red) {
+                            continue;
+                        }
+                        const float dx = candidate.position.x - unit.position.x;
+                        const float dz = candidate.position.z - unit.position.z;
+                        const float distance = dx * dx + dz * dz;
+                        if (distance < bestDistance) {
+                            bestDistance = distance;
+                            target = &candidate;
+                        }
+                    }
+                    if (target != nullptr) {
+                        assert(mission.SelectAt(unit.position, 2.0f));
+                        assert(mission.CommandAt(target->position));
+                    }
+                }
+                if (mission.CommandPoints() >= kStrikeCost) {
+                    for (const Unit& candidate : mission.Units()) {
+                        if (candidate.alive && candidate.faction == Faction::Red) {
+                            assert(mission.ArmStrike());
+                            assert(mission.CommandAt(candidate.position));
+                            break;
+                        }
+                    }
+                }
+            }
+            mission.Update(1.0 / 30.0);
+        }
+        assert(mission.Screen() == GameScreen::Victory);
+        assert(mission.AliveCount(Faction::Red) == 0);
+        assert(mission.KillCount() > 0);
+        assert(mission.StarsEarned() >= 1);
+        assert(mission.Score() > 0);
+        assert(mission.UnlockedScenarioCount() >= 2);
+    }
+
+    TacticsGame reinforcementMission;
+    reinforcementMission.SetUnlockedScenarioCount(kScenarioCount);
+    reinforcementMission.SetDifficulty(Difficulty::Easy);
+    assert(reinforcementMission.StartScenario(ScenarioId::Canyon));
+    assert(reinforcementMission.Objective() == MissionObjective::Survival);
+    reinforcementMission.SetSpeed(2.0f);
+    int reinforcementGuard = 0;
+    while (reinforcementMission.WaveCount() == 0 &&
+           reinforcementMission.Screen() == GameScreen::Playing &&
+           reinforcementGuard++ < 20000) {
+        reinforcementMission.Update(1.0 / 30.0);
+    }
+    assert(reinforcementMission.WaveCount() >= 1);
+    bool waveEvent = false;
+    for (const GameEvent& event : reinforcementMission.Events()) {
+        waveEvent = waveEvent || event.type == GameEvent::Type::WaveIncoming;
+    }
+    assert(waveEvent);
+
+    TacticsGame captureMission;
+    captureMission.SetUnlockedScenarioCount(kScenarioCount);
+    assert(captureMission.StartScenario(ScenarioId::Harbor));
+    assert(captureMission.Objective() == MissionObjective::Capture);
+    captureMission.SetSpeed(2.0f);
+    bool captureOrdered = false;
+    float nextCaptureOrder = 0.0f;
+    int captureGuard = 0;
+    while (captureMission.Screen() == GameScreen::Playing &&
+           captureGuard++ < 5000) {
+        if (captureMission.ElapsedSeconds() >= nextCaptureOrder) {
+            nextCaptureOrder = captureMission.ElapsedSeconds() + 1.0f;
+            for (const Unit& unit : captureMission.Units()) {
                 if (!unit.alive || unit.faction != Faction::Blue) {
                     continue;
                 }
-                const Unit* target = nullptr;
-                float bestDistance = std::numeric_limits<float>::max();
-                for (const Unit& candidate : mission.Units()) {
+                const bool sendArmor =
+                    captureMission.ElapsedSeconds() >= 20.0f &&
+                    captureMission.AliveCount(Faction::Red) <= 4u &&
+                    TacticsGame::StatsFor(unit.type).domain == UnitDomain::Land;
+                if (sendArmor) {
+                    assert(captureMission.SelectAt(unit.position, 1.0f));
+                    assert(captureMission.CommandAt(
+                        captureMission.ObjectivePosition()));
+                    captureOrdered = true;
+                    continue;
+                }
+                const Unit* nearest = nullptr;
+                float bestDistanceSquared = 0.0f;
+                for (const Unit& candidate : captureMission.Units()) {
                     if (!candidate.alive || candidate.faction != Faction::Red) {
                         continue;
                     }
                     const float dx = candidate.position.x - unit.position.x;
                     const float dz = candidate.position.z - unit.position.z;
-                    const float distance = dx * dx + dz * dz;
-                    if (distance < bestDistance) {
-                        bestDistance = distance;
-                        target = &candidate;
+                    const float distanceSquared = dx * dx + dz * dz;
+                    if (nearest == nullptr || distanceSquared < bestDistanceSquared) {
+                        nearest = &candidate;
+                        bestDistanceSquared = distanceSquared;
                     }
                 }
-                if (target != nullptr) {
-                    assert(mission.SelectAt(unit.position, 2.0f));
-                    assert(mission.CommandAt(target->position));
+                if (nearest != nullptr) {
+                    assert(captureMission.SelectAt(unit.position, 1.0f));
+                    assert(captureMission.CommandAt(nearest->position));
                 }
             }
-            if (mission.CommandPoints() >= kStrikeCost) {
-                for (const Unit& candidate : mission.Units()) {
+            if (captureMission.CommandPoints() >= kStrikeCost) {
+                for (const Unit& candidate : captureMission.Units()) {
                     if (candidate.alive && candidate.faction == Faction::Red) {
-                        assert(mission.ArmStrike());
-                        assert(mission.CommandAt(candidate.position));
+                        assert(captureMission.ArmStrike());
+                        assert(captureMission.CommandAt(candidate.position));
                         break;
                     }
                 }
             }
         }
-        mission.Update(1.0 / 30.0);
+        captureMission.Update(1.0 / 30.0);
     }
-    assert(mission.Screen() == GameScreen::Victory);
-    assert(mission.AliveCount(Faction::Red) == 0);
-    assert(mission.KillCount() > 0);
-    assert(mission.UnlockedScenarioCount() >= 2);
+    assert(captureOrdered);
+    assert(captureMission.CaptureProgress() > 0.0f);
+    assert(captureMission.Screen() == GameScreen::Victory);
 
-    std::printf("Tactics game: scenarios, pathing, combat, strike, determinism, and win path passed\n");
+    std::printf("Tactics game: 6 missions, objectives, reinforcements, pathing, combat, strike, and win paths passed\n");
 }
 
 void TestWarGamePresentation() {
@@ -1384,7 +1531,11 @@ void TestWarGamePresentation() {
     profile.dynamicLights = true;
     assert(vfx.Initialize(profile));
     {
+        EnginePreview::Platform::Android::GameAudio audio;
+        assert(audio.Initialize(nullptr));
         EnginePreview::Platform::Android::WarGame game;
+        game.SetAudio(&audio);
+        assert(audio.Enabled());
         assert(game.Initialize(engine, vfx));
         assert(game.ActiveScene() != nullptr);
         game.Simulation().SetUnlockedScenarioCount(
@@ -1393,6 +1544,15 @@ void TestWarGamePresentation() {
              scenario < EnginePreview::EngineCore::Game::kScenarioCount; ++scenario) {
             assert(game.StartScenario(scenario));
             assert(game.ActiveScene() != nullptr);
+            if (scenario == 0u) {
+                assert(game.TutorialStep() == 1);
+                const auto& blueUnit = game.Simulation().Units().front();
+                game.HandleWorldTap(blueUnit.position);
+                assert(game.TutorialStep() == 2);
+                game.HandleWorldTap(
+                    EnginePreview::EngineCore::Math::Vector3{0.0f, 0.0f, 0.0f});
+                assert(game.TutorialStep() == 3);
+            }
             game.HandleAction(2, false);
             game.Update(1.0 / 60.0);
             std::array<char, 128> overlay{};
@@ -1409,10 +1569,76 @@ void TestWarGamePresentation() {
             game.ReturnToMenu();
             assert(game.ActiveScene() != nullptr);
         }
+        std::array<char, 128> menuOverlay{};
+        std::array<char, 128> menuActions{};
+        game.Simulation().SetDifficulty(
+            EnginePreview::EngineCore::Game::Difficulty::Hard);
+        game.ShowCampaign();
+        assert(game.Simulation().Screen() ==
+               EnginePreview::EngineCore::Game::GameScreen::Campaign);
+        assert(!game.OverlayText(menuOverlay).empty());
+        assert(!game.ActionPanelText(menuActions).empty());
+        game.ShowSkirmish();
+        assert(game.Simulation().Mode() ==
+               EnginePreview::EngineCore::Game::GameMode::Skirmish);
+        game.ShowBriefing(2);
+        assert(game.Simulation().Screen() ==
+               EnginePreview::EngineCore::Game::GameScreen::Briefing);
+        game.ShowSettings();
+        assert(!game.OverlayText(menuOverlay).empty());
+        assert(!game.ActionPanelText(menuActions).empty());
+        game.HandleAction(1, false);
+        assert(game.VfxQualityLevel() == 2);
+        game.HandleAction(3, false);
+        assert(!game.SoundEnabled());
+        assert(!audio.Enabled());
+        game.HandleAction(3, false);
+        assert(game.SoundEnabled());
+        assert(audio.Enabled());
+        game.HandleAction(3, false);
+        assert(!game.SoundEnabled());
+        const char* profilePath = "/tmp/frontline-command-profile-test.txt";
+        std::remove(profilePath);
+        assert(game.SaveProgress(profilePath));
+        game.Simulation().SetDifficulty(
+            EnginePreview::EngineCore::Game::Difficulty::Easy);
+        game.Simulation().SetUnlockedScenarioCount(1);
+        assert(game.LoadProgress(profilePath));
+        assert(game.Simulation().CurrentDifficulty() ==
+               EnginePreview::EngineCore::Game::Difficulty::Hard);
+        assert(game.Simulation().UnlockedScenarioCount() >= 1);
+        assert(game.VfxQualityLevel() == 2);
+        assert(!game.SoundEnabled());
+        assert(!audio.Enabled());
+        std::remove(profilePath);
+        game.ShowHelp();
+        assert(game.Simulation().Screen() ==
+               EnginePreview::EngineCore::Game::GameScreen::Help);
+        assert(!game.OverlayText(menuOverlay).empty());
+        assert(game.StartSkirmish(2));
+        assert(game.Simulation().Mode() ==
+               EnginePreview::EngineCore::Game::GameMode::Skirmish);
+        assert(game.Simulation().Screen() ==
+               EnginePreview::EngineCore::Game::GameScreen::Playing);
+        game.Simulation().SetDifficulty(
+            EnginePreview::EngineCore::Game::Difficulty::Easy);
+        assert(game.StartScenario(3));
+        game.Simulation().SetSpeed(2.0f);
+        const std::size_t objectsBeforeWave = game.ActiveScene()->Graph().ObjectCount();
+        int visualWaveGuard = 0;
+        while (game.Simulation().WaveCount() == 0 &&
+               game.Simulation().Screen() ==
+                   EnginePreview::EngineCore::Game::GameScreen::Playing &&
+               visualWaveGuard++ < 20000) {
+            game.Update(1.0 / 30.0);
+        }
+        assert(game.Simulation().WaveCount() >= 1);
+        assert(game.ActiveScene()->Graph().ObjectCount() > objectsBeforeWave);
         game.Shutdown();
+        audio.Shutdown();
     }
     engine.Shutdown();
-    std::printf("War game presentation: scene, HUD, touch orders, camera, and VFX bridge passed\n");
+    std::printf("War game presentation: menus, campaign flow, HUD, touch, persistence, camera, and VFX passed\n");
 }
 
 }  // namespace

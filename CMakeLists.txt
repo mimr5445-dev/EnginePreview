@@ -53,6 +53,7 @@ add_library(engine_preview SHARED
     "${CPP_ROOT}/Engine/Lighting/SceneLighting.cpp"
     "${CPP_ROOT}/Platform/Android/AndroidApp.cpp"
     "${CPP_ROOT}/Platform/Android/FallbackScreen.cpp"
+    "${CPP_ROOT}/Platform/Android/GameAudio.cpp"
     "${CPP_ROOT}/Platform/Android/WarGame.cpp"
     "${CPP_ROOT}/Graphics/Vulkan/VulkanRenderer.cpp"
 )
@@ -74,4 +75,4 @@ target_link_libraries(engine_preview PRIVATE
     "${VULKAN_LIBRARY}"
 )
 
-set_target_properties(engine_preview PROPERTIES OUTPUT_NAME "engine_preview")
+set_target_properties(engine_preview PROPERTIES OUTPUT_NAME "frontline_command")

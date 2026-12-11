@@ -51,6 +51,29 @@ const char* ShortUnitName(Game::UnitType type) noexcept {
     return "UNIT";
 }
 
+const char* VfxQualityName(int level) noexcept {
+    if (level <= 0) {
+        return "LOW";
+    }
+    return level >= 2 ? "HIGH" : "NORMAL";
+}
+
+void FormatMissionLine(char* buffer, std::size_t size, std::size_t index,
+                       bool unlocked, int stars) noexcept {
+    if (buffer == nullptr || size == 0) {
+        return;
+    }
+    const auto& mission = Game::TacticsGame::Scenarios()[index];
+    if (!unlocked) {
+        std::snprintf(buffer, size, "%zu %s LK", index + 1u, mission.name);
+    } else if (stars > 0) {
+        std::snprintf(buffer, size, "%zu %s %.*s", index + 1u, mission.name,
+                      std::clamp(stars, 1, 3), "***");
+    } else {
+        std::snprintf(buffer, size, "%zu %s", index + 1u, mission.name);
+    }
+}
+
 }  // namespace
 
 bool WarGame::Initialize(EngineCore::Engine& engine,
@@ -97,9 +120,21 @@ bool WarGame::Initialize(EngineCore::Engine& engine,
 }
 
 void WarGame::Shutdown() noexcept {
-    ClearScene();
+    if (engine_ != nullptr && engine_->IsInitialized()) {
+        ClearScene();
+    } else {
+        // Android can report APP_CMD_DESTROY before the native loop exits.
+        // Engine::Shutdown has already destroyed the scene graph by then.
+        scene_ = nullptr;
+        unitVisuals_.clear();
+        terrainMeshes_.clear();
+        selectionRing_ = 0;
+        targetRing_ = 0;
+        strikeRing_ = 0;
+    }
     engine_ = nullptr;
     vfx_ = nullptr;
+    audio_ = nullptr;
 }
 
 void WarGame::ClearScene() noexcept {
@@ -112,23 +147,37 @@ void WarGame::ClearScene() noexcept {
     selectionRing_ = 0;
     targetRing_ = 0;
     strikeRing_ = 0;
+    waterObject_ = 0;
 }
 
 bool WarGame::StartScenario(std::size_t scenarioIndex) noexcept {
     if (!game_.StartScenario(scenarioIndex)) {
         return false;
     }
-    helpVisible_ = false;
     statusText_.clear();
     statusSeconds_ = 0.0f;
     strikeMarkerSeconds_ = 0.0f;
+    tutorialStep_ = scenarioIndex == 0u && !tutorialCompleted_ ? 1 : 0;
+    tutorialSeconds_ = 0.0f;
+    BuildScenarioScene();
+    return true;
+}
+
+bool WarGame::StartSkirmish(std::size_t scenarioIndex) noexcept {
+    if (!game_.StartSkirmish(scenarioIndex)) {
+        return false;
+    }
+    statusText_.clear();
+    statusSeconds_ = 0.0f;
+    strikeMarkerSeconds_ = 0.0f;
+    tutorialStep_ = scenarioIndex == 0u && !tutorialCompleted_ ? 1 : 0;
+    tutorialSeconds_ = 0.0f;
     BuildScenarioScene();
     return true;
 }
 
 void WarGame::RestartScenario() noexcept {
     game_.RestartScenario();
-    helpVisible_ = false;
     statusText_.clear();
     statusSeconds_ = 0.0f;
     strikeMarkerSeconds_ = 0.0f;
@@ -137,10 +186,45 @@ void WarGame::RestartScenario() noexcept {
 
 void WarGame::ReturnToMenu() noexcept {
     game_.ResetToMenu();
-    helpVisible_ = false;
     statusText_.clear();
     statusSeconds_ = 0.0f;
     strikeMarkerSeconds_ = 0.0f;
+    resetConfirm_ = false;
+    BuildMenuScene();
+}
+
+void WarGame::ShowCampaign() noexcept {
+    game_.ShowCampaign();
+    resetConfirm_ = false;
+    BuildMenuScene();
+}
+
+void WarGame::ShowSkirmish() noexcept {
+    game_.ShowSkirmish();
+    resetConfirm_ = false;
+    BuildMenuScene();
+}
+
+void WarGame::ShowBriefing(std::size_t scenarioIndex) noexcept {
+    if (!game_.IsScenarioUnlocked(scenarioIndex)) {
+        SetStatus("MISSION LOCKED", 1.5f);
+        return;
+    }
+    game_.ShowBriefing(scenarioIndex);
+    campaignPage_ = static_cast<int>(scenarioIndex / 3u);
+    resetConfirm_ = false;
+    BuildMenuScene();
+}
+
+void WarGame::ShowSettings() noexcept {
+    game_.ShowSettings();
+    resetConfirm_ = false;
+    BuildMenuScene();
+}
+
+void WarGame::ShowHelp() noexcept {
+    game_.ShowHelp();
+    resetConfirm_ = false;
     BuildMenuScene();
 }
 
@@ -148,44 +232,132 @@ void WarGame::HandleWorldTap(const Math::Vector3& worldPoint) noexcept {
     if (game_.Screen() != Game::GameScreen::Playing) {
         return;
     }
+    if (audio_ != nullptr) {
+        audio_->Play(GameAudio::Cue::Ui, 0.7f);
+    }
     if (game_.IsStrikeArmed()) {
         game_.CommandAt(worldPoint);
         strikeMarkerPosition_ = worldPoint;
         strikeMarkerSeconds_ = 1.0f;
         SetStatus("STRIKE INBOUND", 1.2f);
+        if (tutorialStep_ == 3) {
+            tutorialStep_ = 0;
+            tutorialCompleted_ = true;
+            SaveProfile();
+        }
         return;
     }
     if (game_.SelectAt(worldPoint)) {
         if (const Game::Unit* selected = game_.SelectedUnit(); selected != nullptr) {
             SetStatus(Game::TacticsGame::UnitName(selected->type), 1.0f);
+            if (tutorialStep_ == 1 && selected->faction == Game::Faction::Blue) {
+                tutorialStep_ = 2;
+                tutorialSeconds_ = 0.0f;
+            }
+            if (audio_ != nullptr) {
+                audio_->Play(selected->type == Game::UnitType::Warship
+                                 ? GameAudio::Cue::ShipHorn
+                                 : GameAudio::Cue::Spawn);
+            }
         }
         return;
     }
     if (game_.CommandAt(worldPoint)) {
-        SetStatus(game_.SelectedUnit() != nullptr &&
-                          game_.FindUnit(game_.SelectedUnit()->targetUnit) != nullptr
-                      ? "ATTACK ORDER"
-                      : "MOVE ORDER",
-                  1.0f);
+        const bool attack = game_.SelectedUnit() != nullptr &&
+            game_.FindUnit(game_.SelectedUnit()->targetUnit) != nullptr;
+        SetStatus(attack ? "ATTACK ORDER" : "MOVE ORDER", 1.0f);
+        if (tutorialStep_ == 2) {
+            tutorialStep_ = 3;
+            tutorialSeconds_ = 0.0f;
+        }
+        if (audio_ != nullptr) {
+            audio_->Play(attack ? GameAudio::Cue::AttackOrder
+                                : GameAudio::Cue::MoveOrder);
+        }
     }
 }
 
 void WarGame::HandleAction(std::size_t row, bool rightHalf) noexcept {
-    if (helpVisible_) {
-        if (row == 4u) {
-            helpVisible_ = false;
-        }
-        return;
+    if (audio_ != nullptr) {
+        audio_->Play(GameAudio::Cue::Ui);
     }
-
     switch (game_.Screen()) {
         case Game::GameScreen::MainMenu:
-            if (row < static_cast<std::size_t>(Game::kScenarioCount)) {
-                if (!StartScenario(row)) {
+            if (row == 0u) {
+                ShowCampaign();
+            } else if (row == 1u) {
+                ShowSkirmish();
+            } else if (row == 2u) {
+                ShowSettings();
+            } else if (row == 3u) {
+                ShowHelp();
+            }
+            break;
+        case Game::GameScreen::Campaign: {
+            const std::size_t first = static_cast<std::size_t>(campaignPage_ * 3);
+            if (row < 3u) {
+                ShowBriefing(first + row);
+            } else if (row == 3u) {
+                campaignPage_ = campaignPage_ == 0 ? 1 : 0;
+            } else if (row == 4u) {
+                ReturnToMenu();
+            }
+            break;
+        }
+        case Game::GameScreen::Briefing:
+            if (row == 0u) {
+                const std::size_t scenario = game_.SelectedScenarioIndex();
+                const bool started = game_.Mode() == Game::GameMode::Campaign
+                                         ? StartScenario(scenario)
+                                         : StartSkirmish(scenario);
+                if (!started) {
                     SetStatus("MISSION LOCKED", 1.5f);
                 }
+            } else if (row == 1u) {
+                CycleDifficulty();
             } else if (row == 3u) {
-                helpVisible_ = true;
+                if (game_.Mode() == Game::GameMode::Campaign) {
+                    ShowCampaign();
+                } else {
+                    ShowSkirmish();
+                }
+            } else if (row == 4u) {
+                ReturnToMenu();
+            }
+            break;
+        case Game::GameScreen::Settings:
+            if (row == 0u) {
+                CycleDifficulty();
+            } else if (row == 1u) {
+                CycleVfxQuality();
+            } else if (row == 2u) {
+                if (!resetConfirm_) {
+                    resetConfirm_ = true;
+                } else {
+                    game_.SetUnlockedScenarioCount(1);
+                    bestScores_.fill(0);
+                    bestStars_.fill(0);
+                    tutorialCompleted_ = false;
+                    tutorialStep_ = 0;
+                    resetConfirm_ = false;
+                    SaveProfile();
+                }
+            } else if (row == 3u) {
+                soundEnabled_ = !soundEnabled_;
+                if (audio_ != nullptr) {
+                    audio_->SetEnabled(soundEnabled_);
+                    if (soundEnabled_) {
+                        audio_->Play(GameAudio::Cue::Ui);
+                    }
+                }
+                SaveProfile();
+            } else if (row == 4u) {
+                ReturnToMenu();
+            }
+            break;
+        case Game::GameScreen::Help:
+            if (row == 4u) {
+                ReturnToMenu();
             }
             break;
         case Game::GameScreen::Playing:
@@ -201,7 +373,13 @@ void WarGame::HandleAction(std::size_t row, bool rightHalf) noexcept {
                     game_.CancelStrike();
                 }
             } else if (row == 2u && game_.Screen() == Game::GameScreen::Playing) {
-                game_.SelectNextUnit();
+                if (rightHalf) {
+                    if (game_.StopSelectedUnit()) {
+                        SetStatus("HOLD POSITION", 1.0f);
+                    }
+                } else {
+                    game_.SelectNextUnit();
+                }
             } else if (row == 3u && game_.Screen() == Game::GameScreen::Playing) {
                 game_.ToggleSpeed();
             } else if (row == 4u) {
@@ -216,10 +394,22 @@ void WarGame::HandleAction(std::size_t row, bool rightHalf) noexcept {
             if (row == 0u) {
                 RestartScenario();
             } else if (row == 1u) {
-                const std::size_t next = static_cast<std::size_t>(game_.CurrentScenario()) + 1u;
-                if (next < static_cast<std::size_t>(Game::kScenarioCount) &&
-                    !StartScenario(next)) {
-                    SetStatus("MISSION LOCKED", 1.5f);
+                const std::size_t next = game_.SelectedScenarioIndex() + 1u;
+                if (next < Game::kScenarioCount && game_.IsScenarioUnlocked(next)) {
+                    const bool started = game_.Mode() == Game::GameMode::Campaign
+                                             ? StartScenario(next)
+                                             : StartSkirmish(next);
+                    if (!started) {
+                        ShowCampaign();
+                    }
+                } else {
+                    ShowCampaign();
+                }
+            } else if (row == 2u) {
+                if (game_.Mode() == Game::GameMode::Campaign) {
+                    ShowCampaign();
+                } else {
+                    ShowSkirmish();
                 }
             } else if (row == 4u) {
                 ReturnToMenu();
@@ -228,10 +418,68 @@ void WarGame::HandleAction(std::size_t row, bool rightHalf) noexcept {
         case Game::GameScreen::Defeat:
             if (row == 0u) {
                 RestartScenario();
+            } else if (row == 1u) {
+                ShowBriefing(game_.SelectedScenarioIndex());
+            } else if (row == 2u) {
+                if (game_.Mode() == Game::GameMode::Campaign) {
+                    ShowCampaign();
+                } else {
+                    ShowSkirmish();
+                }
             } else if (row == 4u) {
                 ReturnToMenu();
             }
             break;
+    }
+}
+
+bool WarGame::HandleBack() noexcept {
+    if (audio_ != nullptr) {
+        audio_->Play(GameAudio::Cue::Ui);
+    }
+    switch (game_.Screen()) {
+        case Game::GameScreen::MainMenu:
+            return false;
+        case Game::GameScreen::Campaign:
+            ReturnToMenu();
+            return true;
+        case Game::GameScreen::Briefing:
+            if (game_.Mode() == Game::GameMode::Campaign) {
+                ShowCampaign();
+            } else {
+                ShowSkirmish();
+            }
+            return true;
+        case Game::GameScreen::Settings:
+        case Game::GameScreen::Help:
+            ReturnToMenu();
+            return true;
+        case Game::GameScreen::Playing:
+            if (game_.IsStrikeArmed()) {
+                game_.CancelStrike();
+            } else {
+                game_.TogglePause();
+            }
+            return true;
+        case Game::GameScreen::Paused:
+            game_.TogglePause();
+            return true;
+        case Game::GameScreen::Victory:
+        case Game::GameScreen::Defeat:
+            if (game_.Mode() == Game::GameMode::Campaign) {
+                ShowCampaign();
+            } else {
+                ShowSkirmish();
+            }
+            return true;
+    }
+    return false;
+}
+
+void WarGame::SetAudio(GameAudio* audio) noexcept {
+    audio_ = audio;
+    if (audio_ != nullptr) {
+        audio_->SetEnabled(soundEnabled_);
     }
 }
 
@@ -245,11 +493,33 @@ void WarGame::SetApplicationPaused(bool paused) noexcept {
 void WarGame::Update(double deltaSeconds) noexcept {
     const float dt = static_cast<float>(std::clamp(deltaSeconds, 0.0, 0.1));
     visualTimeSeconds_ += dt;
+    if (scene_ != nullptr) {
+        if (SceneObject* water = scene_->Graph().FindObject(waterObject_);
+            water != nullptr) {
+            water->GetTransform().SetPosition(
+                {0.0f, 0.035f * std::sin(visualTimeSeconds_ * 0.85f), 0.0f});
+        }
+    }
     statusSeconds_ = std::max(0.0f, statusSeconds_ - dt);
     strikeMarkerSeconds_ = std::max(0.0f, strikeMarkerSeconds_ - dt);
 
     if (applicationPaused_) {
         return;
+    }
+    if (tutorialStep_ > 0) {
+        tutorialSeconds_ += dt;
+        const float timeout = tutorialStep_ == 1 ? 45.0f
+            : (tutorialStep_ == 2 ? 35.0f : 22.0f);
+        if (tutorialSeconds_ >= timeout) {
+            if (tutorialStep_ < 3) {
+                ++tutorialStep_;
+                tutorialSeconds_ = 0.0f;
+            } else {
+                tutorialStep_ = 0;
+                tutorialCompleted_ = true;
+                SaveProfile();
+            }
+        }
     }
     const Game::GameScreen previousScreen = game_.Screen();
     game_.Update(deltaSeconds);
@@ -271,6 +541,9 @@ void WarGame::Update(double deltaSeconds) noexcept {
 }
 
 void WarGame::ConsumeEvents() noexcept {
+    if (audio_ != nullptr) {
+        audio_->Consume(game_);
+    }
     if (vfx_ == nullptr || scene_ == nullptr) {
         return;
     }
@@ -306,6 +579,9 @@ void WarGame::ConsumeEvents() noexcept {
             case Game::GameEvent::Type::Defeat:
                 SetStatus("FORCES LOST", 4.0f);
                 break;
+            case Game::GameEvent::Type::WaveIncoming:
+                SetStatus("ENEMY WAVE", 2.5f);
+                break;
             case Game::GameEvent::Type::Shot:
                 break;
         }
@@ -317,10 +593,66 @@ void WarGame::SetStatus(const char* text, float seconds) noexcept {
     statusSeconds_ = seconds;
 }
 
-void WarGame::UpdateProgressAfterVictory() noexcept {
+int WarGame::BestScore(std::size_t scenarioIndex) const noexcept {
+    return scenarioIndex < bestScores_.size() ? bestScores_[scenarioIndex] : 0;
+}
+
+int WarGame::BestStars(std::size_t scenarioIndex) const noexcept {
+    return scenarioIndex < bestStars_.size() ? bestStars_[scenarioIndex] : 0;
+}
+
+void WarGame::CycleDifficulty() noexcept {
+    int next = static_cast<int>(game_.CurrentDifficulty()) + 1;
+    if (next > static_cast<int>(Game::Difficulty::Hard)) {
+        next = 0;
+    }
+    game_.SetDifficulty(static_cast<Game::Difficulty>(next));
+    SaveProfile();
+}
+
+void WarGame::CycleVfxQuality() noexcept {
+    vfxQualityLevel_ = (vfxQualityLevel_ + 1) % 3;
+    ApplyVfxQuality();
+    SaveProfile();
+}
+
+void WarGame::ApplyVfxQuality() noexcept {
+    if (vfx_ == nullptr) {
+        return;
+    }
+    VFX::VfxQualityProfile profile = vfx_->QualityProfile();
+    if (vfxQualityLevel_ == 0) {
+        profile.maxTotalParticles = 3072;
+        profile.maxActiveEffects = 16;
+        profile.emissionScale = 0.55f;
+        profile.dynamicLights = false;
+    } else if (vfxQualityLevel_ == 2) {
+        profile.maxTotalParticles = 8192;
+        profile.maxActiveEffects = 32;
+        profile.emissionScale = 1.10f;
+        profile.dynamicLights = true;
+    } else {
+        profile.maxTotalParticles = 6144;
+        profile.maxActiveEffects = 24;
+        profile.emissionScale = 0.90f;
+        profile.dynamicLights = true;
+    }
+    vfx_->SetQualityProfile(profile);
+}
+
+void WarGame::SaveProfile() const noexcept {
     if (!progressPath_.empty()) {
         SaveProgress(progressPath_.c_str());
     }
+}
+
+void WarGame::UpdateProgressAfterVictory() noexcept {
+    const std::size_t scenario = game_.SelectedScenarioIndex();
+    if (scenario < bestScores_.size()) {
+        bestScores_[scenario] = std::max(bestScores_[scenario], game_.Score());
+        bestStars_[scenario] = std::max(bestStars_[scenario], game_.StarsEarned());
+    }
+    SaveProfile();
 }
 
 bool WarGame::LoadProgress(const char* path) noexcept {
@@ -331,16 +663,56 @@ bool WarGame::LoadProgress(const char* path) noexcept {
     if (file == nullptr) {
         return false;
     }
-    char magic[16]{};
+    char magic[32]{};
     int unlocked = 1;
-    const bool valid = std::fgets(magic, sizeof(magic), file) != nullptr &&
-                       std::strcmp(magic, "FRONTLINE1\n") == 0 &&
-                       std::fscanf(file, "%d", &unlocked) == 1;
-    std::fclose(file);
-    if (!valid) {
+    int difficulty = static_cast<int>(Game::Difficulty::Normal);
+    int vfxQuality = 1;
+    int soundEnabled = 1;
+    int tutorialCompleted = 0;
+    if (std::fgets(magic, sizeof(magic), file) == nullptr) {
+        std::fclose(file);
         return false;
     }
+    const bool version4 = std::strcmp(magic, "FRONTLINE4\n") == 0;
+    const bool version3 = std::strcmp(magic, "FRONTLINE3\n") == 0;
+    const bool modern = std::strcmp(magic, "FRONTLINE2\n") == 0;
+    const bool legacy = std::strcmp(magic, "FRONTLINE1\n") == 0;
+    if ((!version4 && !version3 && !modern && !legacy) ||
+        (version4 && std::fscanf(file, "%d %d %d %d %d", &unlocked, &difficulty,
+                                 &vfxQuality, &soundEnabled,
+                                 &tutorialCompleted) != 5) ||
+        (version3 && std::fscanf(file, "%d %d %d %d", &unlocked, &difficulty,
+                                 &vfxQuality, &soundEnabled) != 4) ||
+        (modern && std::fscanf(file, "%d %d %d", &unlocked, &difficulty,
+                               &vfxQuality) != 3) ||
+        (legacy && std::fscanf(file, "%d", &unlocked) != 1)) {
+        std::fclose(file);
+        return false;
+    }
+    std::array<int, EngineCore::Game::kScenarioCount> scores{};
+    std::array<int, EngineCore::Game::kScenarioCount> stars{};
+    if (modern || version3 || version4) {
+        for (std::size_t index = 0; index < scores.size(); ++index) {
+            if (std::fscanf(file, "%d %d", &scores[index], &stars[index]) != 2) {
+                scores[index] = 0;
+                stars[index] = 0;
+            }
+        }
+    }
+    std::fclose(file);
     game_.SetUnlockedScenarioCount(unlocked);
+    game_.SetDifficulty(static_cast<Game::Difficulty>(std::clamp(difficulty, 0, 2)));
+    vfxQualityLevel_ = std::clamp(vfxQuality, 0, 2);
+    soundEnabled_ = soundEnabled != 0;
+    tutorialCompleted_ = tutorialCompleted != 0;
+    if (audio_ != nullptr) {
+        audio_->SetEnabled(soundEnabled_);
+    }
+    for (std::size_t index = 0; index < scores.size(); ++index) {
+        bestScores_[index] = std::max(0, scores[index]);
+        bestStars_[index] = std::clamp(stars[index], 0, 3);
+    }
+    ApplyVfxQuality();
     return true;
 }
 
@@ -352,8 +724,14 @@ bool WarGame::SaveProgress(const char* path) const noexcept {
     if (file == nullptr) {
         return false;
     }
-    const int written = std::fprintf(file, "FRONTLINE1\n%d\n",
-                                     game_.UnlockedScenarioCount());
+    int written = std::fprintf(
+        file, "FRONTLINE4\n%d %d %d %d %d\n", game_.UnlockedScenarioCount(),
+        static_cast<int>(game_.CurrentDifficulty()), vfxQualityLevel_,
+        soundEnabled_ ? 1 : 0, tutorialCompleted_ ? 1 : 0);
+    for (std::size_t index = 0; index < bestScores_.size(); ++index) {
+        written += std::fprintf(file, "%d %d\n", bestScores_[index],
+                                bestStars_[index]);
+    }
     const bool closed = std::fclose(file) == 0;
     return written > 0 && closed;
 }
@@ -444,6 +822,15 @@ void WarGame::BuildMenuScene() noexcept {
     if (scene_ == nullptr) {
         return;
     }
+    if (landMaterial_ != nullptr) {
+        landMaterial_->baseColor = {0.29f, 0.37f, 0.20f};
+    }
+    if (waterMaterial_ != nullptr) {
+        waterMaterial_->baseColor = {0.035f, 0.22f, 0.34f};
+    }
+    if (mountainMaterial_ != nullptr) {
+        mountainMaterial_->baseColor = {0.31f, 0.29f, 0.25f};
+    }
     BuildTerrain(true);
     CreateStaticDisplayUnit(Game::UnitType::Tank, Game::Faction::Blue,
                             {-12.0f, 0.0f, -4.0f}, 0.7f);
@@ -460,7 +847,85 @@ void WarGame::BuildScenarioScene() noexcept {
     if (scene_ == nullptr) {
         return;
     }
+    if (landMaterial_ != nullptr && waterMaterial_ != nullptr &&
+        mountainMaterial_ != nullptr) {
+        switch (game_.CurrentScenario()) {
+            case Game::ScenarioId::Valley:
+                landMaterial_->baseColor = {0.25f, 0.37f, 0.18f};
+                waterMaterial_->baseColor = {0.035f, 0.22f, 0.34f};
+                mountainMaterial_->baseColor = {0.30f, 0.31f, 0.25f};
+                break;
+            case Game::ScenarioId::Strait:
+                landMaterial_->baseColor = {0.30f, 0.37f, 0.23f};
+                waterMaterial_->baseColor = {0.025f, 0.20f, 0.36f};
+                mountainMaterial_->baseColor = {0.32f, 0.31f, 0.28f};
+                break;
+            case Game::ScenarioId::Desert:
+                landMaterial_->baseColor = {0.52f, 0.40f, 0.22f};
+                waterMaterial_->baseColor = {0.04f, 0.24f, 0.34f};
+                mountainMaterial_->baseColor = {0.43f, 0.34f, 0.24f};
+                break;
+            case Game::ScenarioId::Canyon:
+                landMaterial_->baseColor = {0.36f, 0.31f, 0.20f};
+                waterMaterial_->baseColor = {0.04f, 0.21f, 0.32f};
+                mountainMaterial_->baseColor = {0.39f, 0.32f, 0.25f};
+                break;
+            case Game::ScenarioId::Harbor:
+                landMaterial_->baseColor = {0.29f, 0.36f, 0.22f};
+                waterMaterial_->baseColor = {0.02f, 0.25f, 0.36f};
+                mountainMaterial_->baseColor = {0.30f, 0.30f, 0.27f};
+                break;
+            case Game::ScenarioId::Citadel:
+                landMaterial_->baseColor = {0.25f, 0.28f, 0.20f};
+                waterMaterial_->baseColor = {0.03f, 0.18f, 0.29f};
+                mountainMaterial_->baseColor = {0.28f, 0.27f, 0.25f};
+                break;
+        }
+    }
     BuildTerrain(false);
+    if (scene_ != nullptr && scene_->Lights().DirectionalLightCount() > 0u) {
+        auto& lights = scene_->Lights();
+        auto& sun = lights.DirectionalLightAt(0);
+        switch (game_.CurrentScenario()) {
+            case Game::ScenarioId::Valley:
+                lights.ambientColor = {0.38f, 0.45f, 0.56f};
+                lights.ambientIntensity = 0.30f;
+                sun.color = {1.0f, 0.93f, 0.80f};
+                sun.intensity = 3.6f;
+                break;
+            case Game::ScenarioId::Strait:
+                lights.ambientColor = {0.34f, 0.45f, 0.58f};
+                lights.ambientIntensity = 0.34f;
+                sun.color = {0.94f, 0.97f, 1.0f};
+                sun.intensity = 3.8f;
+                break;
+            case Game::ScenarioId::Desert:
+                lights.ambientColor = {0.52f, 0.42f, 0.31f};
+                lights.ambientIntensity = 0.36f;
+                sun.color = {1.0f, 0.82f, 0.57f};
+                sun.intensity = 4.1f;
+                break;
+            case Game::ScenarioId::Canyon:
+                lights.ambientColor = {0.43f, 0.35f, 0.31f};
+                lights.ambientIntensity = 0.27f;
+                sun.color = {1.0f, 0.69f, 0.42f};
+                sun.intensity = 3.3f;
+                break;
+            case Game::ScenarioId::Harbor:
+                lights.ambientColor = {0.33f, 0.43f, 0.54f};
+                lights.ambientIntensity = 0.32f;
+                sun.color = {0.89f, 0.93f, 1.0f};
+                sun.intensity = 3.2f;
+                break;
+            case Game::ScenarioId::Citadel:
+                lights.ambientColor = {0.24f, 0.28f, 0.40f};
+                lights.ambientIntensity = 0.24f;
+                lights.environmentIntensity = 0.32f;
+                sun.color = {0.85f, 0.73f, 0.62f};
+                sun.intensity = 2.8f;
+                break;
+        }
+    }
     BuildUnitModels();
     SyncVisuals();
     if (vfx_ != nullptr) {
@@ -616,6 +1081,9 @@ void WarGame::BuildTerrain(bool menuTerrain) noexcept {
         if (object != nullptr) {
             object->SetMesh(mesh);
             object->SetMaterial(materials[index]);
+            if (terrainTypes[index] == Game::TerrainType::Water) {
+                waterObject_ = object->Id();
+            }
         }
     }
 
@@ -794,14 +1262,35 @@ void WarGame::CreateUnitVisual(const Game::Unit& unit) noexcept {
     if (scene_ == nullptr) {
         return;
     }
-    SceneObject* root = scene_->Graph().AddObject(Game::TacticsGame::UnitName(unit.type));
-    if (root == nullptr) {
-        return;
-    }
-    BuildUnitModel(unit.type, unit.faction, root);
     UnitVisual visual{};
     visual.unitId = unit.id;
-    visual.root = root->Id();
+    // Armored cars use the engine's Vehicle System for their wheeled chassis,
+    // while the other unit families use the procedural military models below.
+    if (unit.type == Game::UnitType::Armored) {
+        auto vehicle = std::make_shared<EngineCore::VehicleSystem::Vehicle>();
+        EngineCore::VehicleSystem::VehicleConfig config{};
+        config.driveMode = EngineCore::VehicleSystem::VehicleDriveMode::Wheeled;
+        auto model = EngineCore::VehicleSystem::VehicleModel::ProceduralLowPoly();
+        model.bodyMaterial = unit.faction == Game::Faction::Blue ? blueMaterial_
+                                                               : redMaterial_;
+        model.cabinMaterial = glassMaterial_;
+        model.trimMaterial = metalMaterial_;
+        model.wheelMaterial = darkMaterial_;
+        model.trackMaterial = darkMaterial_;
+        if (vehicle->Initialize(scene_->Graph(), config, model,
+                                Game::TacticsGame::UnitName(unit.type))) {
+            visual.root = vehicle->RootObjectId();
+            visual.vehicle = std::move(vehicle);
+        }
+    }
+    if (visual.root == 0) {
+        SceneObject* root = scene_->Graph().AddObject(Game::TacticsGame::UnitName(unit.type));
+        if (root == nullptr) {
+            return;
+        }
+        BuildUnitModel(unit.type, unit.faction, root);
+        visual.root = root->Id();
+    }
 
     SceneObject* healthRoot = scene_->Graph().AddObject("Unit Health");
     if (healthRoot != nullptr) {
@@ -846,6 +1335,23 @@ void WarGame::BuildUnitModels() noexcept {
 void WarGame::SyncVisuals() noexcept {
     if (scene_ == nullptr) {
         return;
+    }
+    const Game::GameScreen screen = game_.Screen();
+    if (screen != Game::GameScreen::Playing &&
+        screen != Game::GameScreen::Paused &&
+        screen != Game::GameScreen::Victory &&
+        screen != Game::GameScreen::Defeat) {
+        return;
+    }
+    // Reinforcements enter the simulation after the initial scene build, so
+    // give every newly spawned unit a procedural model and health bar.
+    for (const Game::Unit& unit : game_.Units()) {
+        const bool hasVisual = std::any_of(
+            unitVisuals_.begin(), unitVisuals_.end(),
+            [&unit](const UnitVisual& visual) { return visual.unitId == unit.id; });
+        if (!hasVisual) {
+            CreateUnitVisual(unit);
+        }
     }
     const Game::Unit* selected = game_.SelectedUnit();
     const Game::Unit* target = selected != nullptr
@@ -918,16 +1424,27 @@ void WarGame::SyncVisuals() noexcept {
         }
     }
     if (SceneObject* ring = scene_->Graph().FindObject(strikeRing_); ring != nullptr) {
-        const bool visible = game_.IsStrikeArmed() || strikeMarkerSeconds_ > 0.0f;
-        ring->SetActive(visible);
-        if (visible) {
-            Math::Vector3 position = strikeMarkerPosition_;
-            if (game_.IsStrikeArmed() && selected != nullptr) {
-                position = selected->position;
-            }
+        const bool strikeVisible = game_.IsStrikeArmed() || strikeMarkerSeconds_ > 0.0f;
+        const bool objectiveVisible =
+            game_.Objective() == Game::MissionObjective::Capture &&
+            game_.Screen() == Game::GameScreen::Playing;
+        ring->SetActive(strikeVisible || objectiveVisible);
+        if (strikeVisible || objectiveVisible) {
             const float pulse = 1.0f + 0.08f * std::sin(visualTimeSeconds_ * 8.0f);
-            ring->GetTransform().SetPosition({position.x, 0.18f, position.z});
-            ring->GetTransform().SetScale({6.0f * pulse, 1.0f, 6.0f * pulse});
+            if (strikeVisible) {
+                Math::Vector3 position = strikeMarkerPosition_;
+                if (game_.IsStrikeArmed() && selected != nullptr) {
+                    position = selected->position;
+                }
+                ring->GetTransform().SetPosition({position.x, 0.18f, position.z});
+                ring->GetTransform().SetScale({6.0f * pulse, 1.0f, 6.0f * pulse});
+            } else {
+                const Math::Vector3 position = game_.ObjectivePosition();
+                ring->GetTransform().SetPosition({position.x, 0.16f, position.z});
+                ring->GetTransform().SetScale(
+                    {game_.ObjectiveRadius() * pulse, 1.0f,
+                     game_.ObjectiveRadius() * pulse});
+            }
         }
     }
 }
@@ -937,92 +1454,220 @@ std::string_view WarGame::OverlayText(std::span<char> buffer) noexcept {
         return {};
     }
     int length = 0;
-    if (helpVisible_) {
-        length = std::snprintf(
-            buffer.data(), buffer.size(),
-            "HOW TO PLAY\n"
-            "TAP UNIT: SEL\n"
-            "TAP GROUND: GO\n"
-            "TAP ENEMY: FIRE\n"
-            "STRIKE: ARM+TAP\n"
-            "DRAG/PINCH MAP\n"
-            "KILL ALL RED\n"
-            "BACK: PANEL");
-    } else {
-        switch (game_.Screen()) {
-            case Game::GameScreen::MainMenu:
-                length = std::snprintf(
-                    buffer.data(), buffer.size(),
-                    "FRONTLINE\n"
-                    "COMMAND\n"
-                    "VERSION 1.0\n"
-                    "\n"
-                    "CHOOSE MISSION\n"
-                    "DRAG/PINCH MAP\n"
-                    "KILL ALL RED\n"
-                    "SAVE %d/%d",
-                    game_.UnlockedScenarioCount(), Game::kScenarioCount);
-                break;
-            case Game::GameScreen::Playing:
-            case Game::GameScreen::Paused: {
-                const Game::Unit* selected = game_.SelectedUnit();
-                const int seconds = static_cast<int>(std::ceil(game_.TimeRemainingSeconds()));
-                const int minutes = seconds / 60;
-                const int remainingSeconds = seconds % 60;
-                const int selectedHealth = selected != nullptr
-                    ? static_cast<int>(std::ceil(selected->health)) : 0;
-                length = std::snprintf(
-                    buffer.data(), buffer.size(),
-                    "%s\n"
-                    "B%zu R%zu T%02d:%02d\n"
-                    "CP %03d SP%dX\n"
-                    "SEL %s HP%d\n"
-                    "KILLS %02d\n"
-                    "%s\n"
-                    "%s\n"
-                    "%s",
-                    game_.CurrentScenarioInfo().name,
-                    game_.AliveCount(Game::Faction::Blue),
-                    game_.AliveCount(Game::Faction::Red), minutes, remainingSeconds,
-                    static_cast<int>(game_.CommandPoints()),
-                    static_cast<int>(game_.SpeedMultiplier()),
-                    selected != nullptr ? ShortUnitName(selected->type) : "NONE",
-                    selectedHealth, game_.KillCount(),
-                    game_.Screen() == Game::GameScreen::Paused ? "PAUSED" : "AUTO FIRE ON",
-                    game_.IsStrikeArmed() ? "TAP STRIKE POS"
-                                          : (statusSeconds_ > 0.0f ? statusText_.c_str()
-                                                                   : "HOLD THE LINE"),
-                    "KILL ALL RED");
-                break;
+    switch (game_.Screen()) {
+        case Game::GameScreen::MainMenu:
+            length = std::snprintf(
+                buffer.data(), buffer.size(),
+                "FRONTLINE\n"
+                "COMMAND\n"
+                "RELEASE 3.0\n"
+                "CAMPAIGN\n"
+                "SKIRMISH\n"
+                "SETTINGS\n"
+                "HELP\n"
+                "SAVE %d/%d",
+                game_.UnlockedScenarioCount(), Game::kScenarioCount);
+            break;
+        case Game::GameScreen::Campaign: {
+            int totalStars = 0;
+            for (int stars : bestStars_) {
+                totalStars += stars;
             }
-            case Game::GameScreen::Victory:
+            const std::size_t first = static_cast<std::size_t>(campaignPage_ * 3);
+            char line0[24]{};
+            char line1[24]{};
+            char line2[24]{};
+            FormatMissionLine(line0, sizeof(line0), first,
+                              game_.IsScenarioUnlocked(first), BestStars(first));
+            FormatMissionLine(line1, sizeof(line1), first + 1u,
+                              game_.IsScenarioUnlocked(first + 1u),
+                              BestStars(first + 1u));
+            FormatMissionLine(line2, sizeof(line2), first + 2u,
+                              game_.IsScenarioUnlocked(first + 2u),
+                              BestStars(first + 2u));
+            length = std::snprintf(
+                buffer.data(), buffer.size(),
+                "%s\n"
+                "PAGE %d/2\n"
+                "%s\n"
+                "%s\n"
+                "%s\n"
+                "STARS %d/%d\n"
+                "BEST %d\n"
+                "%s",
+                game_.Mode() == Game::GameMode::Campaign ? "CAMPAIGN" : "SKIRMISH",
+                campaignPage_ + 1, line0, line1, line2, totalStars,
+                Game::kScenarioCount * 3, BestScore(first),
+                statusSeconds_ > 0.0f ? statusText_.c_str() : "SELECT MISSION");
+            break;
+        }
+        case Game::GameScreen::Briefing: {
+            const Game::ScenarioInfo& mission = game_.CurrentScenarioInfo();
+            const int seconds = static_cast<int>(mission.parTimeSeconds);
+            length = std::snprintf(
+                buffer.data(), buffer.size(),
+                "MISSION %zu\n"
+                "%s\n"
+                "%s\n"
+                "%s\n"
+                "PAR %02d:%02d\n"
+                "BEST %d %d*\n"
+                "%s\n"
+                "TAP START",
+                game_.SelectedScenarioIndex() + 1u, mission.name,
+                mission.region, Game::TacticsGame::DifficultyName(
+                                    game_.CurrentDifficulty()),
+                seconds / 60, seconds % 60,
+                BestScore(game_.SelectedScenarioIndex()),
+                BestStars(game_.SelectedScenarioIndex()),
+                mission.objectiveType == Game::MissionObjective::Survival
+                    ? "SURVIVE ATTACK"
+                    : (mission.objectiveType == Game::MissionObjective::Capture
+                           ? "CAPTURE ZONE"
+                           : "DESTROY RED"));
+            break;
+        }
+        case Game::GameScreen::Settings:
+            length = std::snprintf(
+                buffer.data(), buffer.size(),
+                "SETTINGS\n"
+                "DIFFICULTY\n"
+                "%s\n"
+                "VFX QUALITY\n"
+                "%s\n"
+                "SOUND\n"
+                "%s\n"
+                "PROFILE %s\n"
+                "TAP TO CHANGE",
+                Game::TacticsGame::DifficultyName(game_.CurrentDifficulty()),
+                VfxQualityName(vfxQualityLevel_), soundEnabled_ ? "ON" : "OFF",
+                resetConfirm_ ? "CONFIRM" : "AUTO SAVE");
+            break;
+        case Game::GameScreen::Help:
+            length = std::snprintf(
+                buffer.data(), buffer.size(),
+                "HOW TO PLAY\n"
+                "TAP UNIT: SEL\n"
+                "TAP GROUND: GO\n"
+                "TAP ENEMY:FIRE\n"
+                "STRIKE:ARM+TAP\n"
+                "DRAG/PINCH MAP\n"
+                "KILL ALL RED\n"
+                "BACK: PANEL");
+            break;
+        case Game::GameScreen::Playing:
+        case Game::GameScreen::Paused: {
+            const Game::Unit* selected = game_.SelectedUnit();
+            const int seconds = static_cast<int>(std::ceil(game_.TimeRemainingSeconds()));
+            const int minutes = seconds / 60;
+            const int remainingSeconds = seconds % 60;
+            const int selectedHealth = selected != nullptr
+                ? static_cast<int>(std::ceil(selected->health)) : 0;
+            char statusLine[24]{};
+            if (tutorialStep_ == 1) {
+                std::snprintf(statusLine, sizeof(statusLine), "TUTORIAL:TAP BLUE");
+            } else if (tutorialStep_ == 2) {
+                std::snprintf(statusLine, sizeof(statusLine), "TUTORIAL:TAP GROUND");
+            } else if (tutorialStep_ == 3) {
+                std::snprintf(statusLine, sizeof(statusLine), "TUTORIAL:STRIKE");
+            } else if (game_.IsStrikeArmed()) {
+                std::snprintf(statusLine, sizeof(statusLine), "STRIKE TARGET");
+            } else if (statusSeconds_ > 0.0f) {
+                std::snprintf(statusLine, sizeof(statusLine), "%s", statusText_.c_str());
+            } else if (game_.Objective() == Game::MissionObjective::Capture) {
+                const int capturePercent = static_cast<int>(std::round(
+                    100.0f * game_.CaptureProgress() /
+                    game_.CaptureRequiredSeconds()));
+                std::snprintf(statusLine, sizeof(statusLine), "CAP %d%%",
+                              capturePercent);
+            } else {
+                std::snprintf(statusLine, sizeof(statusLine),
+                              game_.Objective() == Game::MissionObjective::Survival
+                                  ? "SURVIVE"
+                                  : "HOLD THE LINE");
+            }
+            const char* objectiveLine = "KILL ALL RED";
+            if (game_.Objective() == Game::MissionObjective::Survival) {
+                objectiveLine = "SURVIVE";
+            } else if (game_.Objective() == Game::MissionObjective::Capture) {
+                objectiveLine = "CAPTURE ZONE";
+            }
+            length = std::snprintf(
+                buffer.data(), buffer.size(),
+                "%s\n"
+                "B%zu R%zu %02d:%02d\n"
+                "CP %03d SP%dX\n"
+                "%s HP%d\n"
+                "KILLS %02d\n"
+                "%s\n"
+                "%s\n"
+                "%s",
+                game_.CurrentScenarioInfo().name,
+                game_.AliveCount(Game::Faction::Blue),
+                game_.AliveCount(Game::Faction::Red), minutes, remainingSeconds,
+                static_cast<int>(game_.CommandPoints()),
+                static_cast<int>(game_.SpeedMultiplier()),
+                selected != nullptr ? ShortUnitName(selected->type) : "NONE",
+                selectedHealth, game_.KillCount(),
+                game_.Screen() == Game::GameScreen::Paused ? "PAUSED" : "AUTO FIRE ON",
+                statusLine, objectiveLine);
+            break;
+        }
+        case Game::GameScreen::Victory: {
+            const int stars = game_.StarsEarned();
+            const bool campaignComplete =
+                game_.Mode() == Game::GameMode::Campaign &&
+                game_.SelectedScenarioIndex() + 1u >=
+                    static_cast<std::size_t>(Game::kScenarioCount);
+            if (campaignComplete) {
+                int totalStars = 0;
+                for (int value : bestStars_) {
+                    totalStars += value;
+                }
+                length = std::snprintf(
+                    buffer.data(), buffer.size(),
+                    "CAMPAIGN\n"
+                    "COMPLETE\n"
+                    "THEATER SECURED\n"
+                    "STARS %d/%d\n"
+                    "FINAL SCORE %d\n"
+                    "KILLS %02d\n"
+                    "LOSSES %d\n"
+                    "THANK YOU",
+                    totalStars, Game::kScenarioCount * 3, game_.Score(),
+                    game_.KillCount(), game_.BlueLosses());
+            } else {
                 length = std::snprintf(
                     buffer.data(), buffer.size(),
                     "VICTORY\n"
-                    "AREA SECURED\n"
+                    "STARS %.*s\n"
+                    "SCORE %d\n"
                     "TIME %05.1f\n"
                     "KILLS %02d\n"
-                    "SAVE %d/%d\n"
-                    "\n"
-                    "NEXT MISSION\n"
-                    "READY",
-                    game_.ElapsedSeconds(), game_.KillCount(),
-                    game_.UnlockedScenarioCount(), Game::kScenarioCount);
-                break;
-            case Game::GameScreen::Defeat:
-                length = std::snprintf(
-                    buffer.data(), buffer.size(),
-                    "DEFEAT\n"
-                    "FORCES LOST\n"
-                    "TIME %05.1f\n"
-                    "KILLS %02d\n"
-                    "\n"
-                    "RETRY MISSION\n"
-                    "USE AIR STRIKE\n"
-                    "AGAIN",
-                    game_.ElapsedSeconds(), game_.KillCount());
-                break;
+                    "LOSSES %d\n"
+                    "BEST %d\n"
+                    "AREA SECURED",
+                    std::max(1, stars), "***", game_.Score(),
+                    game_.ElapsedSeconds(), game_.KillCount(), game_.BlueLosses(),
+                    BestScore(game_.SelectedScenarioIndex()));
+            }
+            break;
         }
+        case Game::GameScreen::Defeat:
+            length = std::snprintf(
+                buffer.data(), buffer.size(),
+                "DEFEAT\n"
+                "%s\n"
+                "TIME %05.1f\n"
+                "KILLS %02d\n"
+                "LOSSES %d\n"
+                "RETRY MISSION\n"
+                "CHANGE TACTICS\n"
+                "USE AIR STRIKE",
+                game_.TimeRemainingSeconds() <= 0.0f ? "TIME EXPIRED"
+                                                     : "FORCES LOST",
+                game_.ElapsedSeconds(), game_.KillCount(), game_.BlueLosses());
+            break;
     }
     if (length <= 0) {
         return {};
@@ -1037,46 +1682,73 @@ std::string_view WarGame::ActionPanelText(std::span<char> buffer) noexcept {
         return {};
     }
     int length = 0;
-    if (helpVisible_) {
-        length = std::snprintf(buffer.data(), buffer.size(),
-                               "SELECT\nMOVE\nATTACK\nSTRIKE\nBACK");
-    } else {
-        switch (game_.Screen()) {
-            case Game::GameScreen::MainMenu:
-                length = std::snprintf(
-                    buffer.data(), buffer.size(),
-                    "1 VALLEY %s\n"
-                    "2 STRAIT %s\n"
-                    "3 DESERT %s\n"
-                    "HOW TO PLAY\n"
-                    "SAVE %d/%d",
-                    game_.IsScenarioUnlocked(0) ? "OPEN" : "LOCK",
-                    game_.IsScenarioUnlocked(1) ? "OPEN" : "LOCK",
-                    game_.IsScenarioUnlocked(2) ? "OPEN" : "LOCK",
-                    game_.UnlockedScenarioCount(), Game::kScenarioCount);
-                break;
-            case Game::GameScreen::Playing:
-            case Game::GameScreen::Paused:
-                length = std::snprintf(
-                    buffer.data(), buffer.size(),
-                    "%s\n"
-                    "%s\n"
-                    "NEXT UNIT\n"
-                    "SPEED %dX\n"
-                    "MENU / RETRY",
-                    game_.Screen() == Game::GameScreen::Paused ? "RESUME" : "PAUSE",
-                    game_.IsStrikeArmed() ? "STRIKE ARMED" : "STRIKE 40CP",
-                    static_cast<int>(game_.SpeedMultiplier()));
-                break;
-            case Game::GameScreen::Victory:
-                length = std::snprintf(buffer.data(), buffer.size(),
-                                       "RETRY\nNEXT MISSION\n\n\nMAIN MENU");
-                break;
-            case Game::GameScreen::Defeat:
-                length = std::snprintf(buffer.data(), buffer.size(),
-                                       "RETRY\n\n\n\nMAIN MENU");
-                break;
+    switch (game_.Screen()) {
+        case Game::GameScreen::MainMenu:
+            length = std::snprintf(buffer.data(), buffer.size(),
+                                   "CAMPAIGN\nSKIRMISH\nSETTINGS\nHOW TO PLAY\n");
+            break;
+        case Game::GameScreen::Campaign: {
+            const std::size_t first = static_cast<std::size_t>(campaignPage_ * 3);
+            char line0[24]{};
+            char line1[24]{};
+            char line2[24]{};
+            FormatMissionLine(line0, sizeof(line0), first,
+                              game_.IsScenarioUnlocked(first), BestStars(first));
+            FormatMissionLine(line1, sizeof(line1), first + 1u,
+                              game_.IsScenarioUnlocked(first + 1u),
+                              BestStars(first + 1u));
+            FormatMissionLine(line2, sizeof(line2), first + 2u,
+                              game_.IsScenarioUnlocked(first + 2u),
+                              BestStars(first + 2u));
+            length = std::snprintf(
+                buffer.data(), buffer.size(), "%s\n%s\n%s\n%s\nMAIN MENU",
+                line0, line1, line2,
+                campaignPage_ == 0 ? "NEXT PAGE" : "PREV PAGE");
+            break;
         }
+        case Game::GameScreen::Briefing:
+            length = std::snprintf(
+                buffer.data(), buffer.size(),
+                "START MISSION\nDIFF:%s\n\nCAMPAIGN\nMAIN MENU",
+                Game::TacticsGame::DifficultyName(game_.CurrentDifficulty()));
+            break;
+        case Game::GameScreen::Settings:
+            length = std::snprintf(
+                buffer.data(), buffer.size(),
+                "DIFF:%s\nVFX:%s\nSOUND:%s\n%s\nMAIN MENU",
+                Game::TacticsGame::DifficultyName(game_.CurrentDifficulty()),
+                VfxQualityName(vfxQualityLevel_), soundEnabled_ ? "ON" : "OFF",
+                resetConfirm_ ? "CONFIRM RESET" : "RESET SAVE");
+            break;
+        case Game::GameScreen::Help:
+            length = std::snprintf(buffer.data(), buffer.size(),
+                                   "\n\n\n\nBACK");
+            break;
+        case Game::GameScreen::Playing:
+        case Game::GameScreen::Paused:
+            length = std::snprintf(
+                buffer.data(), buffer.size(),
+                "%s\n"
+                "%s\n"
+                "NEXT / HOLD\n"
+                "SPEED %dX\n"
+                "MENU / RETRY",
+                game_.Screen() == Game::GameScreen::Paused ? "RESUME" : "PAUSE",
+                game_.IsStrikeArmed() ? "STRIKE ARMED" : "STRIKE 40CP",
+                static_cast<int>(game_.SpeedMultiplier()));
+            break;
+        case Game::GameScreen::Victory:
+            length = std::snprintf(
+                buffer.data(), buffer.size(),
+                "RETRY\n%s\nCAMPAIGN\n\nMAIN MENU",
+                game_.SelectedScenarioIndex() + 1u < Game::kScenarioCount
+                    ? "NEXT MISSION"
+                    : "CAMPAIGN");
+            break;
+        case Game::GameScreen::Defeat:
+            length = std::snprintf(buffer.data(), buffer.size(),
+                                   "RETRY\nBRIEFING\nCAMPAIGN\n\nMAIN MENU");
+            break;
     }
     if (length <= 0) {
         return {};
