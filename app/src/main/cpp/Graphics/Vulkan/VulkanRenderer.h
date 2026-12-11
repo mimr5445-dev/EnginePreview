@@ -35,6 +35,13 @@ public:
         bool gpuFrameTimeAvailable = false;
     };
 
+    struct OverlayControls final {
+        std::string_view cameraPanelText{};
+        std::string_view actionPanelText{};
+        std::string_view vehicleSteeringText{};
+        std::string_view vehiclePedalText{};
+    };
+
     explicit VulkanRenderer(Core::RenderSettings settings = {});
     ~VulkanRenderer();
 
@@ -45,7 +52,8 @@ public:
     bool RecreateSwapchain(std::string& error);
     FrameResult Draw(const EnginePreview::EngineCore::Scene::Scene& scene,
                      std::string_view overlayText,
-                     std::string& error);
+                     std::string& error,
+                     const OverlayControls& overlayControls);
     void Shutdown() noexcept;
 
     bool IsReady() const noexcept { return ready_; }
@@ -137,6 +145,7 @@ private:
                              std::uint32_t imageIndex,
                              const EnginePreview::EngineCore::Scene::Scene& scene,
                              std::string_view overlayText,
+                             const OverlayControls& overlayControls,
                              std::string& error);
     static void EnsureMeshUploaded(const EnginePreview::EngineCore::Scene::SceneObject& object,
                                    void* context) noexcept;

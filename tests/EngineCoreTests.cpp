@@ -16,6 +16,9 @@
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/CameraTouchController.h"
 #include "Engine/Scene/SceneManager.h"
+#include "Engine/Vehicle/Vehicle.h"
+#include "Engine/Vehicle/VehicleFollowCamera.h"
+#include "Engine/Vehicle/VehicleTouchController.h"
 #include "Core/Log.h"
 #include "Graphics/Vulkan/OverlayLayout.h"
 
@@ -434,6 +437,9 @@ void TestPreviewOverlayLayout() {
     assert(compact.cameraPanelY > kOverlayTextMargin + kOverlayMaximumLines * 6u * compact.scale);
     assert(compact.cameraPanelHeight == kCameraControlRows * 6u * compact.scale);
     assert(compact.materialPanelHeight == kMaterialControlRows * 6u * compact.scale);
+    assert(compact.vehicleControlWidth > 0u);
+    assert(compact.vehicleSteeringLabelX == 176u);
+    assert(compact.vehiclePedalLabelY > compact.vehicleSteeringLabelY);
 
     const auto highDensity = CalculatePreviewOverlayLayout(1080u, 1920u);
     assert(highDensity.scale == 3u);
@@ -441,6 +447,8 @@ void TestPreviewOverlayLayout() {
     assert(highDensity.cameraPanelY + highDensity.cameraPanelHeight < highDensity.materialPanelY);
     assert(highDensity.materialPanelY + highDensity.materialPanelHeight +
                kOverlayTextMargin <= 1920u);
+    assert(highDensity.vehicleControlScale > compact.vehicleControlScale);
+    assert(highDensity.vehiclePedalLabelX == highDensity.vehicleSteeringLabelX);
 }
 
 void TestCameraProjectionAndMultipleCameras() {
@@ -636,6 +644,208 @@ void TestTouchCameraController() {
     assert(NearlyEqual(orthographicCamera.OrbitDistance(), initialOrthoDistance));
 }
 
+void TestVehicleSubsystem() {
+    using namespace EnginePreview::EngineCore;
+    using namespace EnginePreview::EngineCore::VehicleSystem;
+    using EnginePreview::EngineCore::Math::Quaternion;
+    using EnginePreview::EngineCore::Math::Vector3;
+
+    Scene::SceneGraph graph;
+    Vehicle vehicle;
+    VehicleConfig config{};
+    config.spawnPosition = {1.25f, 0.0f, 4.0f};
+    const VehicleModel lowPoly = VehicleModel::ProceduralLowPoly();
+    const VehicleModel highDetail = VehicleModel::ProceduralHighDetail();
+    assert(lowPoly.IsValid() && highDetail.IsValid());
+    assert(lowPoly.wheelMesh->Vertices().size() < highDetail.wheelMesh->Vertices().size());
+    assert(vehicle.Initialize(graph, config, lowPoly, "Test Vehicle"));
+    assert(vehicle.Lifecycle() == VehicleLifecycle::Running);
+    assert(vehicle.DriveMode() == VehicleDriveMode::Wheeled);
+    assert(vehicle.Chassis().massKilograms == config.tuning.massKilograms);
+    assert(graph.ObjectCount() == 37u);
+    graph.UpdateWorldTransforms();
+
+    Scene::SceneObject* root = graph.FindObject(vehicle.RootObjectId());
+    Scene::SceneObject* chassis = graph.FindObject(vehicle.ChassisObjectId());
+    assert(root != nullptr && chassis != nullptr && chassis->Parent() == root);
+    assert(chassis->MeshResource() == lowPoly.chassisMesh);
+    assert(vehicle.SetModel(highDetail));
+    assert(chassis->MeshResource() == highDetail.chassisMesh);
+    assert(graph.FindObject(vehicle.Wheels()[0].objectId)->MeshResource() == highDetail.wheelMesh);
+    assert(vehicle.SetModel(lowPoly));
+    assert(!vehicle.SetTuning(VehicleTuning{0.0f}));
+
+    assert(vehicle.SetInput({1.0f, 0.0f, 0.0f}));
+    for (int frame = 0; frame < 36; ++frame) {
+        vehicle.Update(1.0 / 60.0);
+    }
+    graph.UpdateWorldTransforms();
+    assert(vehicle.SpeedMetersPerSecond() > 3.0f);
+    assert(root->GetTransform().Position().z < config.spawnPosition.z);
+    assert(std::abs(vehicle.Wheels()[0].rotationRadians) > 0.1f);
+
+    const Quaternion straightRotation = root->GetTransform().Rotation();
+    assert(vehicle.SetInput({0.65f, 1.0f, 0.0f}));
+    for (int frame = 0; frame < 36; ++frame) {
+        vehicle.Update(1.0 / 60.0);
+    }
+    graph.UpdateWorldTransforms();
+    const Vector3 turnedForward = root->GetTransform().Rotation().Rotate({0.0f, 0.0f, -1.0f});
+    const Vector3 straightForward = straightRotation.Rotate({0.0f, 0.0f, -1.0f});
+    assert((turnedForward - straightForward).Length() > 0.1f);
+    assert(std::abs(root->GetTransform().Position().x - config.spawnPosition.x) > 0.05f);
+    assert(std::abs(vehicle.Wheels()[0].rotationRadians) > 0.5f);
+
+    const float speedBeforeBrake = std::abs(vehicle.SpeedMetersPerSecond());
+    assert(vehicle.SetInput({0.0f, 0.0f, 1.0f}));
+    for (int frame = 0; frame < 12; ++frame) {
+        vehicle.Update(1.0 / 60.0);
+    }
+    assert(std::abs(vehicle.SpeedMetersPerSecond()) < speedBeforeBrake);
+    const float speedBeforeCoast = std::abs(vehicle.SpeedMetersPerSecond());
+    assert(vehicle.SetInput({}));
+    for (int frame = 0; frame < 120; ++frame) {
+        vehicle.Update(1.0 / 60.0);
+    }
+    assert(std::abs(vehicle.SpeedMetersPerSecond()) < speedBeforeCoast);
+    assert(std::isfinite(vehicle.SpeedKilometersPerHour()));
+
+    vehicle.Reset();
+    graph.UpdateWorldTransforms();
+    assert(vehicle.Lifecycle() == VehicleLifecycle::Stopped);
+    assert(NearlyEqual(vehicle.SpeedMetersPerSecond(), 0.0f));
+    assert(NearlyEqual(root->GetTransform().Position().x, config.spawnPosition.x));
+    assert(NearlyEqual(root->GetTransform().Position().z, config.spawnPosition.z));
+    assert(NearlyEqual(vehicle.Wheels()[0].rotationRadians, 0.0f));
+    assert(NearlyEqual(vehicle.Tracks()[0].phase, 0.0f));
+    assert(!vehicle.SetInput({1.0f, 0.0f, 0.0f}));
+
+    vehicle.Start();
+    assert(vehicle.SetDriveMode(VehicleDriveMode::Tracked));
+    assert(!graph.FindObject(vehicle.Wheels()[0].objectId)->IsActive());
+    assert(graph.FindObject(vehicle.Tracks()[0].objectId)->IsActive());
+    const Scene::SceneObject* const trackRail =
+        graph.FindObject(vehicle.Tracks()[0].railObjectId);
+    assert(trackRail != nullptr);
+    assert(trackRail->Parent() == graph.FindObject(vehicle.Tracks()[0].objectId));
+    assert(NearlyEqual(trackRail->GetTransform().Scale().y, 0.40f));
+    const Scene::SceneObject* const trackGroup = graph.FindObject(vehicle.Tracks()[0].objectId);
+    assert(NearlyEqual(trackGroup->GetTransform().Scale().x, 1.0f));
+    assert(NearlyEqual(trackGroup->GetTransform().Scale().y, 1.0f));
+    assert(NearlyEqual(trackGroup->GetTransform().Scale().z, 1.0f));
+    assert(vehicle.SetInput({1.0f, 0.8f, 0.0f}));
+    const Vector3 initialTreadPosition = graph.FindObject(
+        vehicle.Tracks()[0].treadObjectIds[0])->GetTransform().Position();
+    for (int frame = 0; frame < 60; ++frame) {
+        vehicle.Update(1.0 / 60.0);
+    }
+    graph.UpdateWorldTransforms();
+    assert(vehicle.SpeedMetersPerSecond() > 0.0f);
+    assert(std::abs(vehicle.Tracks()[0].rotationRadians) > 0.1f);
+    assert(std::abs(vehicle.Tracks()[0].phase) > 1.0e-4f);
+    assert(std::abs(vehicle.Tracks()[1].phase) > 1.0e-4f);
+    const Vector3 advancedTreadPosition = graph.FindObject(
+        vehicle.Tracks()[0].treadObjectIds[0])->GetTransform().Position();
+    assert((advancedTreadPosition - initialTreadPosition).Length() > 0.05f);
+    assert(!vehicle.SetDriveMode(static_cast<VehicleDriveMode>(99)));
+
+    const Vector3 stoppedPosition = root->GetTransform().Position();
+    vehicle.Stop();
+    assert(vehicle.Lifecycle() == VehicleLifecycle::Stopped);
+    vehicle.Update(0.5);
+    assert((root->GetTransform().Position() - stoppedPosition).Length() < 1.0e-5f);
+    vehicle.Reset();
+    assert(NearlyEqual(root->GetTransform().Position().z, config.spawnPosition.z));
+    vehicle.Destroy();
+    assert(vehicle.Lifecycle() == VehicleLifecycle::Destroyed);
+    assert(graph.ObjectCount() == 0u);
+
+    Scene::SceneGraph lightGraph;
+    Scene::SceneGraph heavyGraph;
+    Vehicle lightVehicle;
+    Vehicle heavyVehicle;
+    VehicleConfig lightConfig{};
+    VehicleConfig heavyConfig{};
+    lightConfig.tuning.massKilograms = 600.0f;
+    heavyConfig.tuning.massKilograms = 2400.0f;
+    lightConfig.tuning.engineForceNewtons = 4800.0f;
+    heavyConfig.tuning.engineForceNewtons = 4800.0f;
+    lightConfig.tuning.rollingResistanceNewtons = 0.0f;
+    heavyConfig.tuning.rollingResistanceNewtons = 0.0f;
+    lightConfig.tuning.aerodynamicDrag = 0.0f;
+    heavyConfig.tuning.aerodynamicDrag = 0.0f;
+    assert(lightVehicle.Initialize(lightGraph, lightConfig, lowPoly, "Light Vehicle"));
+    assert(heavyVehicle.Initialize(heavyGraph, heavyConfig, lowPoly, "Heavy Vehicle"));
+    assert(lightVehicle.SetInput({1.0f, 0.0f, 0.0f}));
+    assert(heavyVehicle.SetInput({1.0f, 0.0f, 0.0f}));
+    for (int frame = 0; frame < 15; ++frame) {
+        lightVehicle.Update(1.0 / 60.0);
+        heavyVehicle.Update(1.0 / 60.0);
+    }
+    assert(lightVehicle.SpeedMetersPerSecond() > heavyVehicle.SpeedMetersPerSecond() * 3.5f);
+
+    VehicleTouchController touchControls;
+    touchControls.SetViewport(400.0f, 800.0f);
+    const VehicleTouchLayout touchLayout = touchControls.Layout();
+    const float steeringX = touchLayout.steering.left +
+                            (touchLayout.steering.right - touchLayout.steering.left) * 0.25f;
+    const float steeringY = (touchLayout.steering.top + touchLayout.steering.bottom) * 0.5f;
+    const float brakeX = (touchLayout.brake.left + touchLayout.brake.right) * 0.5f;
+    const float brakeY = (touchLayout.brake.top + touchLayout.brake.bottom) * 0.5f;
+    const float throttleX = (touchLayout.throttle.left + touchLayout.throttle.right) * 0.5f;
+    const float throttleY = (touchLayout.throttle.top + touchLayout.throttle.bottom) * 0.5f;
+    assert(touchControls.PointerDown(10, steeringX, steeringY));
+    assert(touchControls.PointerDown(11, brakeX, brakeY));
+    assert(touchControls.PointerDown(12, throttleX, throttleY));
+    VehicleInput touchInput = touchControls.Input();
+    assert(NearlyEqual(touchInput.steering, -0.5f));
+    assert(NearlyEqual(touchInput.brake, 1.0f));
+    assert(NearlyEqual(touchInput.throttle, 1.0f));
+    assert(touchControls.PointerMove(10, touchLayout.steering.right - 0.01f, steeringY));
+    assert(touchControls.Input().steering > 0.99f);
+    assert(touchControls.PointerMove(12, touchLayout.steering.left, steeringY));
+    assert(NearlyEqual(touchControls.Input().throttle, 0.0f));
+    assert(touchControls.PointerUp(11));
+    assert(NearlyEqual(touchControls.Input().brake, 0.0f));
+    assert(touchControls.IsActive() && touchControls.IsPointerActive(10));
+    touchControls.Reset();
+    assert(!touchControls.IsActive());
+    assert(!touchControls.PointerDown(-1, 0.0f, 0.0f));
+
+    Scene::SceneGraph followGraph;
+    Vehicle followVehicle;
+    assert(followVehicle.Initialize(followGraph, {}, lowPoly, "Follow Vehicle"));
+    Scene::Camera followCamera;
+    followCamera.SetOrbitDistance(8.0f);
+    followGraph.UpdateWorldTransforms();
+    VehicleFollowCamera follow;
+    follow.SetEnabled(true, followCamera, followVehicle);
+    assert(follow.IsEnabled());
+    assert(NearlyEqual(followCamera.OrbitTarget().y, 0.94f));
+    const float startingCameraDistance = followCamera.OrbitDistance();
+    assert(followVehicle.SetInput({1.0f, 0.0f, 0.0f}));
+    for (int frame = 0; frame < 60; ++frame) {
+        followVehicle.Update(1.0 / 60.0);
+    }
+    followGraph.UpdateWorldTransforms();
+    follow.Update(followCamera, followVehicle, 0.5);
+    assert(followCamera.OrbitTarget().z < 0.0f);
+    Scene::CameraTouchController cameraTouch;
+    cameraTouch.SetNavigationMode(Scene::CameraNavigationMode::Orbit);
+    cameraTouch.RequestZoomStep(1.0f);
+    for (int frame = 0; frame < 60; ++frame) {
+        cameraTouch.Update(followCamera, 1.0 / 60.0);
+        follow.Update(followCamera, followVehicle, 1.0 / 60.0);
+    }
+    assert(followCamera.OrbitDistance() < startingCameraDistance);
+    follow.SetEnabled(false, followCamera, followVehicle);
+    const Vector3 frozenTarget = followCamera.OrbitTarget();
+    followVehicle.Update(1.0 / 30.0);
+    followGraph.UpdateWorldTransforms();
+    follow.Update(followCamera, followVehicle, 1.0 / 30.0);
+    assert((followCamera.OrbitTarget() - frozenTarget).Length() < 1.0e-5f);
+}
+
 }  // namespace
 
 int main() {
@@ -648,6 +858,7 @@ int main() {
     TestPreviewOverlayLayout();
     TestCameraProjectionAndMultipleCameras();
     TestTouchCameraController();
+    TestVehicleSubsystem();
 
     const Math::Vector2 point2{3.0f, 4.0f};
     assert(NearlyEqual(point2.Length(), 5.0f));

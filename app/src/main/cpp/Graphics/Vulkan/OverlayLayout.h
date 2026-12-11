@@ -18,6 +18,12 @@ struct PreviewOverlayLayout final {
     std::uint32_t materialPanelHeight = kMaterialControlRows * 6u;
     std::uint32_t cameraPanelY = 0;
     std::uint32_t cameraPanelHeight = kCameraControlRows * 6u;
+    std::uint32_t vehicleControlScale = 1;
+    std::uint32_t vehicleControlWidth = kOverlayCharactersPerLine * 4u;
+    std::uint32_t vehicleSteeringLabelX = 0;
+    std::uint32_t vehicleSteeringLabelY = 0;
+    std::uint32_t vehiclePedalLabelX = 0;
+    std::uint32_t vehiclePedalLabelY = 0;
 };
 
 inline PreviewOverlayLayout CalculatePreviewOverlayLayout(std::uint32_t width,
@@ -38,6 +44,19 @@ inline PreviewOverlayLayout CalculatePreviewOverlayLayout(std::uint32_t width,
     layout.cameraPanelY = layout.materialPanelY > layout.cameraPanelHeight + panelGap
         ? layout.materialPanelY - layout.cameraPanelHeight - panelGap
         : 0u;
+
+    const std::uint32_t vehicleAvailableWidth = width > 2u * kOverlayTextMargin
+        ? width - 2u * kOverlayTextMargin : width;
+    const std::uint32_t vehicleTargetWidth = vehicleAvailableWidth * 44u / 100u;
+    const std::uint32_t vehicleWidthScale = std::max(
+        1u, vehicleTargetWidth / (kOverlayCharactersPerLine * 4u));
+    const std::uint32_t vehicleHeightScale = std::max(1u, height / 160u);
+    layout.vehicleControlScale = std::min({vehicleWidthScale, vehicleHeightScale, 6u});
+    layout.vehicleControlWidth = kOverlayCharactersPerLine * 4u * layout.vehicleControlScale;
+    layout.vehicleSteeringLabelX = width * 55u / 100u;
+    layout.vehicleSteeringLabelY = height * 62u / 100u;
+    layout.vehiclePedalLabelX = layout.vehicleSteeringLabelX;
+    layout.vehiclePedalLabelY = height * 81u / 100u;
     return layout;
 }
 

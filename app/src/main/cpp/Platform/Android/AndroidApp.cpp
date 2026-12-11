@@ -11,6 +11,9 @@
 #include "Engine/Lighting/SceneLighting.h"
 #include "Engine/Scene/CameraTouchController.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Vehicle/Vehicle.h"
+#include "Engine/Vehicle/VehicleFollowCamera.h"
+#include "Engine/Vehicle/VehicleTouchController.h"
 #include "Graphics/Vulkan/OverlayLayout.h"
 #include "Graphics/Vulkan/VulkanRenderer.h"
 #include "Platform/Android/FallbackScreen.h"
@@ -56,17 +59,23 @@ using EnginePreview::EngineCore::Logging::LogLevel;
 using EnginePreview::EngineCore::Logging::Logger;
 using EnginePreview::EngineCore::Scene::Scene;
 using EnginePreview::EngineCore::Scene::SceneObject;
+using EnginePreview::EngineCore::VehicleSystem::Vehicle;
+using EnginePreview::EngineCore::VehicleSystem::VehicleDriveMode;
+using EnginePreview::EngineCore::VehicleSystem::VehicleFollowCamera;
+using EnginePreview::EngineCore::VehicleSystem::VehicleModel;
+using EnginePreview::EngineCore::VehicleSystem::VehicleTouchController;
 
-constexpr std::size_t kPreviewSceneCount = 3;
+constexpr std::size_t kPreviewSceneCount = 4;
 constexpr std::size_t kMaterialPreviewScene = 0;
 constexpr std::size_t kEarthPreviewScene = 1;
 constexpr std::size_t kTerrainPreviewScene = 2;
+constexpr std::size_t kVehiclePreviewScene = 3;
 
 struct ActivityState {
     Engine engine{};
     std::array<Scene*, kPreviewSceneCount> previewScenes{};
     Scene* previewScene = nullptr;
-    std::size_t activePreviewSceneIndex = kEarthPreviewScene;
+    std::size_t activePreviewSceneIndex = kVehiclePreviewScene;
     EnginePreview::EngineCore::Scene::SceneObjectId previewCubeId = 0;
     std::array<EnginePreview::EngineCore::Scene::SceneObjectId, 3> previewObjectIds{};
     EnginePreview::EngineCore::Scene::SceneObjectId earthObjectId = 0;
@@ -82,6 +91,13 @@ struct ActivityState {
     std::array<MeshPtr, 3> terrainLodMeshes{};
     std::size_t terrainLodLevel = 0;
     bool terrainLodSelected = false;
+    std::array<VehicleModel, 2> vehicleLodModels{};
+    std::array<MaterialPtr, 3> vehicleMaterials{};
+    Vehicle vehicle{};
+    VehicleFollowCamera vehicleFollowCamera{};
+    VehicleTouchController vehicleTouchController{};
+    std::size_t vehicleLodLevel = 1;
+    std::int32_t vehicleLodOverride = -1;
     std::size_t selectedMaterialIndex = 0;
     std::int32_t controlPanelPointerId = -1;
     float cubeRotationRadians = 0.0f;
@@ -191,6 +207,9 @@ std::array<MaterialPtr, 3>& ActiveMaterials(ActivityState& state) noexcept {
     if (state.activePreviewSceneIndex == kTerrainPreviewScene) {
         return state.terrainMaterials;
     }
+    if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+        return state.vehicleMaterials;
+    }
     return state.previewMaterials;
 }
 
@@ -200,6 +219,9 @@ const std::array<MaterialPtr, 3>& ActiveMaterials(const ActivityState& state) no
     }
     if (state.activePreviewSceneIndex == kTerrainPreviewScene) {
         return state.terrainMaterials;
+    }
+    if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+        return state.vehicleMaterials;
     }
     return state.previewMaterials;
 }
@@ -216,11 +238,18 @@ bool ActivatePreviewScene(ActivityState& state, std::size_t index) noexcept {
         !state.engine.Scenes().ActivateScene(state.previewScenes[index]->Id())) {
         return false;
     }
+    if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+        state.vehicle.ClearInput();
+        state.vehicleTouchController.Reset();
+    }
     state.activePreviewSceneIndex = index;
     state.previewScene = state.previewScenes[index];
     state.selectedMaterialIndex = 0;
     state.cameraTouchController.SetNavigationMode(CameraNavigationMode::Orbit);
     state.terrainLodSelected = false;
+    if (index == kVehiclePreviewScene && state.vehicleFollowCamera.IsEnabled()) {
+        state.vehicleFollowCamera.SetEnabled(true, state.previewScene->ActiveCamera(), state.vehicle);
+    }
     return true;
 }
 
@@ -253,6 +282,8 @@ bool SelectedPreviewObjectPosition(const ActivityState& state,
         objectId = state.earthObjectId;
     } else if (state.activePreviewSceneIndex == kTerrainPreviewScene) {
         objectId = state.terrainObjectId;
+    } else if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+        objectId = state.vehicle.RootObjectId();
     }
     const SceneObject* const object = state.previewScene->Graph().FindObject(objectId);
     if (object == nullptr || !object->IsActiveInHierarchy()) {
@@ -273,13 +304,18 @@ void FocusSelectedPreviewObject(ActivityState& state) noexcept {
     Camera& camera = state.previewScene->ActiveCamera();
     state.cameraTouchController.SetNavigationMode(CameraNavigationMode::Orbit);
     if (camera.Projection() == EnginePreview::EngineCore::Scene::ProjectionType::Orthographic) {
-        const float height = state.activePreviewSceneIndex == kTerrainPreviewScene ? 8.0f : 5.0f;
+        const float height = state.activePreviewSceneIndex == kTerrainPreviewScene ? 8.0f
+            : (state.activePreviewSceneIndex == kVehiclePreviewScene ? 7.0f : 5.0f);
         camera.SetOrthographicHeight(height);
         camera.FocusOn(position, camera.OrbitDistance());
     } else {
         const float distance = state.activePreviewSceneIndex == kEarthPreviewScene ? 5.8f
-            : (state.activePreviewSceneIndex == kTerrainPreviewScene ? 8.0f : 4.8f);
+            : (state.activePreviewSceneIndex == kTerrainPreviewScene ? 8.0f
+               : (state.activePreviewSceneIndex == kVehiclePreviewScene ? 8.0f : 4.8f));
         camera.FocusOn(position, distance);
+    }
+    if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+        state.vehicleFollowCamera.SetEnabled(true, camera, state.vehicle);
     }
 }
 
@@ -301,6 +337,13 @@ void ResetPreviewView(ActivityState& state) noexcept {
     state.cameraTouchController.SetSensitivity(1.0f);
     state.cameraTouchController.SetMovementSpeed(4.0f);
     state.cameraTouchController.Reset();
+    state.vehicleTouchController.Reset();
+    if (sceneIndex == kVehiclePreviewScene) {
+        state.vehicle.Reset();
+        state.vehicle.Start();
+        state.vehicleLodOverride = -1;
+        state.vehicleFollowCamera.SetEnabled(true, scene.ActiveCamera(), state.vehicle);
+    }
 }
 
 void ApplyControlPanelTap(ActivityState& state, const android_app* app,
@@ -311,6 +354,43 @@ void ApplyControlPanelTap(ActivityState& state, const android_app* app,
     }
     const bool increase = hit.rightHalf;
     if (hit.panel == ControlPanelKind::Material) {
+        if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+            if (state.previewScene == nullptr || !state.vehicle.IsInitialized()) {
+                return;
+            }
+            Camera& camera = state.previewScene->ActiveCamera();
+            switch (hit.row) {
+                case 0u:
+                    state.vehicle.SetDriveMode(increase
+                        ? VehicleDriveMode::Tracked : VehicleDriveMode::Wheeled);
+                    break;
+                case 1u:
+                    if (increase) {
+                        state.vehicle.Start();
+                    } else {
+                        state.vehicle.Stop();
+                        state.vehicleTouchController.Reset();
+                    }
+                    break;
+                case 2u:
+                    state.vehicle.Reset();
+                    state.vehicle.Start();
+                    state.vehicleTouchController.Reset();
+                    state.vehicleLodOverride = -1;
+                    state.vehicleFollowCamera.SetEnabled(true, camera, state.vehicle);
+                    break;
+                case 3u:
+                    state.cameraTouchController.SetNavigationMode(CameraNavigationMode::Orbit);
+                    state.vehicleFollowCamera.Toggle(camera, state.vehicle);
+                    break;
+                case 4u:
+                    state.vehicleLodOverride = increase ? 0 : -1;
+                    break;
+                default:
+                    break;
+            }
+            return;
+        }
         const std::size_t materialCount = ActiveMaterialCount(state);
         if (hit.row == 0u) {
             if (materialCount > 1u) {
@@ -371,6 +451,11 @@ void ApplyControlPanelTap(ActivityState& state, const android_app* app,
                 if (SelectedPreviewObjectPosition(state, position)) {
                     scene.ActiveCamera().FocusOn(position);
                 }
+            }
+            if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+                state.vehicleFollowCamera.SetEnabled(
+                    modes[current] == CameraNavigationMode::Orbit,
+                    scene.ActiveCamera(), state.vehicle);
             }
             break;
         }
@@ -736,6 +821,143 @@ bool InitializeTerrainScene(ActivityState& state) {
     return true;
 }
 
+bool InitializeVehicleScene(ActivityState& state) {
+    using EnginePreview::EngineCore::Geometry::PrimitiveGenerator;
+    using EnginePreview::EngineCore::Lighting::DirectionalLight;
+    using EnginePreview::EngineCore::Math::Vector3;
+
+    Scene& scene = state.engine.Scenes().CreateScene("Vehicle Drive Preview");
+    state.previewScenes[kVehiclePreviewScene] = &scene;
+
+    MaterialPtr groundMaterial = std::make_shared<Material>(Vector3{0.24f, 0.29f, 0.22f});
+    groundMaterial->roughness = 0.96f;
+    MaterialPtr roadMaterial = std::make_shared<Material>(Vector3{0.075f, 0.09f, 0.12f});
+    roadMaterial->roughness = 0.90f;
+    MaterialPtr markingMaterial = std::make_shared<Material>(Vector3{0.93f, 0.75f, 0.30f});
+    markingMaterial->metallic = 0.05f;
+    markingMaterial->roughness = 0.62f;
+
+    SceneObject* const ground = scene.Graph().AddObject("Ground Plane");
+    SceneObject* const road = scene.Graph().AddObject("Test Track");
+    if (ground == nullptr || road == nullptr) {
+        return false;
+    }
+    ground->SetMesh(PrimitiveGenerator::Plane());
+    ground->SetMaterial(groundMaterial);
+    ground->GetTransform().SetPosition({0.0f, -0.035f, 0.0f});
+    ground->GetTransform().SetScale({48.0f, 1.0f, 120.0f});
+    road->SetMesh(PrimitiveGenerator::Plane());
+    road->SetMaterial(roadMaterial);
+    road->GetTransform().SetScale({5.6f, 1.0f, 100.0f});
+
+    const MeshPtr markingMesh = PrimitiveGenerator::Cube();
+    SceneObject* const leftEdge = scene.Graph().AddObject("Left Road Edge");
+    SceneObject* const rightEdge = scene.Graph().AddObject("Right Road Edge");
+    if (leftEdge == nullptr || rightEdge == nullptr) {
+        return false;
+    }
+    for (SceneObject* const edge : {leftEdge, rightEdge}) {
+        edge->SetMesh(markingMesh);
+        edge->SetMaterial(markingMaterial);
+        edge->GetTransform().SetPosition({0.0f, 0.015f, 0.0f});
+        edge->GetTransform().SetScale({0.075f, 0.018f, 100.0f});
+    }
+    leftEdge->GetTransform().SetPosition({-2.67f, 0.012f, 0.0f});
+    rightEdge->GetTransform().SetPosition({2.67f, 0.012f, 0.0f});
+    for (int index = 0; index < 14; ++index) {
+        SceneObject* const marker = scene.Graph().AddObject("Center Line Marker");
+        if (marker == nullptr) {
+            return false;
+        }
+        marker->SetMesh(markingMesh);
+        marker->SetMaterial(markingMaterial);
+        marker->GetTransform().SetPosition({0.0f, 0.012f,
+            -34.0f + static_cast<float>(index) * 5.0f});
+        marker->GetTransform().SetScale({0.09f, 0.018f, 2.2f});
+    }
+
+    state.vehicleLodModels[0] = VehicleModel::ProceduralHighDetail();
+    state.vehicleLodModels[1] = VehicleModel::ProceduralLowPoly();
+    EnginePreview::EngineCore::VehicleSystem::VehicleConfig vehicleConfig{};
+    vehicleConfig.tuning.massKilograms = 1280.0f;
+    vehicleConfig.tuning.engineForceNewtons = 10500.0f;
+    vehicleConfig.tuning.brakeForceNewtons = 19000.0f;
+    vehicleConfig.tuning.maximumForwardSpeed = 27.0f;
+    vehicleConfig.tuning.maximumReverseSpeed = 8.0f;
+    vehicleConfig.driveMode = VehicleDriveMode::Wheeled;
+    if (!state.vehicle.Initialize(scene.Graph(), vehicleConfig,
+                                  state.vehicleLodModels[1], "Player Vehicle")) {
+        return false;
+    }
+    state.vehicleMaterials = {state.vehicle.Model().bodyMaterial, nullptr, nullptr};
+    state.vehicleLodLevel = 1u;
+    state.vehicleLodOverride = -1;
+
+    auto& lights = scene.Lights();
+    lights.ambientColor = {0.38f, 0.43f, 0.50f};
+    lights.ambientIntensity = 0.28f;
+    lights.environmentColor = {0.72f, 0.83f, 0.96f};
+    lights.environmentIntensity = 0.32f;
+    lights.imageBasedLightingStrength = 0.24f;
+    lights.AddDirectionalLight({{0.32f, -1.0f, -0.42f},
+                                {1.0f, 0.94f, 0.82f}, 3.0f, false});
+
+    Camera& camera = scene.ActiveCamera();
+    camera.SetVerticalFieldOfViewDegrees(52.0f);
+    camera.SetClippingPlanes(0.1f, 160.0f);
+    camera.SetOrbitTarget({0.0f, 0.94f, 0.0f});
+    camera.SetOrbitDistance(8.6f);
+    camera.Orbit(0.0f, -0.20f);
+    Camera* const orthographicCamera = scene.AddCamera();
+    if (orthographicCamera == nullptr) {
+        return false;
+    }
+    orthographicCamera->SetProjection(EnginePreview::EngineCore::Scene::ProjectionType::Orthographic);
+    orthographicCamera->SetOrthographicHeight(7.5f);
+    orthographicCamera->SetClippingPlanes(0.1f, 160.0f);
+    orthographicCamera->SetOrbitTarget({0.0f, 0.94f, 0.0f});
+    orthographicCamera->SetOrbitDistance(10.0f);
+    orthographicCamera->Orbit(0.0f, -0.20f);
+    CaptureCameraHomes(state, kVehiclePreviewScene, scene);
+    scene.Graph().UpdateWorldTransforms();
+    state.vehicleFollowCamera.SetWorldOffset({0.0f, 0.94f, 0.0f});
+    state.vehicleFollowCamera.SetEnabled(true, scene.ActiveCamera(), state.vehicle);
+    scene.SetUpdateCallback([](Scene&, double deltaSeconds, void* context) noexcept {
+        auto* const activity = static_cast<ActivityState*>(context);
+        if (activity != nullptr) {
+            activity->vehicle.Update(deltaSeconds);
+        }
+    }, &state);
+    return true;
+}
+
+void UpdateVehicleLod(ActivityState& state) noexcept {
+    if (state.previewScene == nullptr || state.activePreviewSceneIndex != kVehiclePreviewScene ||
+        !state.vehicle.IsInitialized()) {
+        return;
+    }
+    std::size_t level = 1u;
+    if (state.vehicleLodOverride >= 0) {
+        level = static_cast<std::size_t>(state.vehicleLodOverride);
+    } else {
+        EnginePreview::EngineCore::Math::Vector3 vehiclePosition{};
+        EnginePreview::EngineCore::Math::Quaternion vehicleRotation{};
+        if (!state.vehicle.WorldPose(vehiclePosition, vehicleRotation)) {
+            return;
+        }
+        const float distance =
+            (state.previewScene->ActiveCamera().GetTransform().Position() - vehiclePosition).Length();
+        level = distance < 8.5f ? 0u : 1u;
+    }
+    if (level >= state.vehicleLodModels.size() || level == state.vehicleLodLevel) {
+        return;
+    }
+    if (state.vehicle.SetModel(state.vehicleLodModels[level])) {
+        state.vehicleLodLevel = level;
+        state.vehicleMaterials[0] = state.vehicle.Model().bodyMaterial;
+    }
+}
+
 void UpdateTerrainLod(ActivityState& state) noexcept {
     if (state.previewScene == nullptr || state.activePreviewSceneIndex != kTerrainPreviewScene) {
         return;
@@ -774,6 +996,28 @@ void UpdatePreviewCameraAspect(ActivityState& state, const android_app* app) noe
                 }
             }
         }
+    }
+}
+
+void UpdateVehicleTouchViewport(ActivityState& state, const android_app* app) noexcept {
+    if (app == nullptr || app->window == nullptr ||
+        state.activePreviewSceneIndex != kVehiclePreviewScene) {
+        return;
+    }
+    const std::int32_t width = ANativeWindow_getWidth(app->window);
+    const std::int32_t height = ANativeWindow_getHeight(app->window);
+    if (width > 0 && height > 0) {
+        state.vehicleTouchController.SetViewport(static_cast<float>(width),
+                                                  static_cast<float>(height));
+    }
+}
+
+void SyncVehicleTouchInput(ActivityState& state) noexcept {
+    if (state.activePreviewSceneIndex == kVehiclePreviewScene && state.vehicle.IsInitialized()) {
+        state.vehicle.SetInput(state.vehicleTouchController.Input());
+    } else {
+        state.vehicle.ClearInput();
+        state.vehicleTouchController.Reset();
     }
 }
 
@@ -854,12 +1098,22 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
         case AMOTION_EVENT_ACTION_DOWN: {
             state->cameraTouchController.Reset();
             state->controlPanelPointerId = -1;
+            state->vehicleTouchController.Reset();
+            if (state->activePreviewSceneIndex == kVehiclePreviewScene) {
+                UpdateVehicleTouchViewport(*state, app);
+                state->vehicle.ClearInput();
+            }
             if (pointerCount == 0) {
                 return 0;
             }
             const std::int32_t pointerId = AMotionEvent_getPointerId(event, 0);
             const float x = AMotionEvent_getX(event, 0);
             const float y = AMotionEvent_getY(event, 0);
+            if (state->activePreviewSceneIndex == kVehiclePreviewScene &&
+                state->vehicleTouchController.PointerDown(pointerId, x, y)) {
+                SyncVehicleTouchInput(*state);
+                return 1;
+            }
             if (IsControlPanelPoint(app, x, y)) {
                 state->controlPanelPointerId = pointerId;
                 return 1;
@@ -883,6 +1137,14 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
             if (pointerIndex >= pointerCount) {
                 return 0;
             }
+            const std::int32_t pointerId = AMotionEvent_getPointerId(event, pointerIndex);
+            const float x = AMotionEvent_getX(event, pointerIndex);
+            const float y = AMotionEvent_getY(event, pointerIndex);
+            if (state->activePreviewSceneIndex == kVehiclePreviewScene &&
+                state->vehicleTouchController.PointerDown(pointerId, x, y)) {
+                SyncVehicleTouchInput(*state);
+                return 1;
+            }
             if (state->previewScene != nullptr) {
                 state->cameraTouchController.PointerDown(
                     AMotionEvent_getPointerId(event, pointerIndex),
@@ -896,10 +1158,16 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
                 return 1;
             }
             bool handled = false;
+            bool vehiclePointerHandled = false;
             for (std::size_t index = 0; index < pointerCount; ++index) {
                 const std::int32_t pointerId = AMotionEvent_getPointerId(event, index);
                 const EnginePreview::EngineCore::Math::Vector2 position{
                     AMotionEvent_getX(event, index), AMotionEvent_getY(event, index)};
+                if (state->activePreviewSceneIndex == kVehiclePreviewScene &&
+                    state->vehicleTouchController.PointerMove(pointerId, position.x, position.y)) {
+                    vehiclePointerHandled = true;
+                    continue;
+                }
                 if (state->previewScene != nullptr) {
                     state->cameraTouchController.PointerMove(pointerId, position);
                 }
@@ -907,7 +1175,11 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
                     handled = input.SubmitTouch({TouchPhase::Moved, pointerId, position}) || handled;
                 }
             }
-            return handled || (state->cameraTouchController.IsActive() && pointerCount > 0) ? 1 : 0;
+            if (vehiclePointerHandled) {
+                SyncVehicleTouchInput(*state);
+            }
+            return handled || vehiclePointerHandled ||
+                   (state->cameraTouchController.IsActive() && pointerCount > 0) ? 1 : 0;
         }
 
         case AMOTION_EVENT_ACTION_UP:
@@ -915,6 +1187,8 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
             if (pointerCount == 0) {
                 state->controlPanelPointerId = -1;
                 state->cameraTouchController.Reset();
+                state->vehicleTouchController.Reset();
+                state->vehicle.ClearInput();
                 return 0;
             }
             const std::size_t pointerIndex = action == AMOTION_EVENT_ACTION_POINTER_UP
@@ -926,6 +1200,11 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
             }
 
             const std::int32_t liftedPointerId = AMotionEvent_getPointerId(event, pointerIndex);
+            if (state->activePreviewSceneIndex == kVehiclePreviewScene &&
+                state->vehicleTouchController.PointerUp(liftedPointerId)) {
+                SyncVehicleTouchInput(*state);
+                return 1;
+            }
             if (state->controlPanelPointerId >= 0) {
                 if (liftedPointerId == state->controlPanelPointerId) {
                     ApplyControlPanelTap(*state, app,
@@ -958,6 +1237,8 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
         case AMOTION_EVENT_ACTION_CANCEL: {
             state->controlPanelPointerId = -1;
             state->cameraTouchController.Reset();
+            state->vehicleTouchController.Reset();
+            state->vehicle.ClearInput();
             if (!input.IsTouchDown()) {
                 return 0;
             }
@@ -987,6 +1268,8 @@ void OnAppCommand(android_app* app, std::int32_t command) {
             state->renderer.Shutdown();
             state->engine.GetInput().Reset();
             state->cameraTouchController.Reset();
+            state->vehicleTouchController.Reset();
+            state->vehicle.ClearInput();
             state->controlPanelPointerId = -1;
             state->swapchainRecreatePending = false;
             state->vulkanInitializationPending = false;
@@ -1010,6 +1293,8 @@ void OnAppCommand(android_app* app, std::int32_t command) {
             state->engine.Pause();
             state->engine.GetInput().Reset();
             state->cameraTouchController.Reset();
+            state->vehicleTouchController.Reset();
+            state->vehicle.ClearInput();
             state->controlPanelPointerId = -1;
             state->resumed = false;
             break;
@@ -1028,6 +1313,8 @@ void OnAppCommand(android_app* app, std::int32_t command) {
             state->focused = false;
             state->engine.GetInput().Reset();
             state->cameraTouchController.Reset();
+            state->vehicleTouchController.Reset();
+            state->vehicle.ClearInput();
             state->controlPanelPointerId = -1;
             break;
 
@@ -1060,6 +1347,27 @@ void OnAppCommand(android_app* app, std::int32_t command) {
     }
 }
 
+std::string_view BuildActionPanelText(const ActivityState& state,
+                                      std::array<char, 128>& buffer) {
+    if (state.activePreviewSceneIndex != kVehiclePreviewScene) {
+        return {};
+    }
+    const char* const lifecycle = state.vehicle.Lifecycle() ==
+        EnginePreview::EngineCore::VehicleSystem::VehicleLifecycle::Running
+        ? "STOP / START" : "START / STOP";
+    const char* const follow = state.vehicleFollowCamera.IsEnabled() ? "FOLLOW ON" : "FOLLOW OFF";
+    const char* const lod = state.vehicleLodOverride == 0 ? "LOD HIGH" : "LOD AUTO";
+    constexpr std::string_view panelText =
+        "MODE WHEE/TRK\n";
+    const int length = std::snprintf(buffer.data(), buffer.size(),
+        "%.*s%s\nRESET VEHICLE\n%s\n%s",
+        static_cast<int>(panelText.size()), panelText.data(), lifecycle, follow, lod);
+    if (length <= 0) {
+        return {};
+    }
+    return {buffer.data(), std::min(static_cast<std::size_t>(length), buffer.size() - 1u)};
+}
+
 std::string_view BuildOverlayText(const ActivityState& state,
                                   const EngineStatistics& statistics,
                                   bool isTouchDown,
@@ -1079,6 +1387,9 @@ std::string_view BuildOverlayText(const ActivityState& state,
         case CameraNavigationMode::FreeFly: modeName = "FREE"; break;
         case CameraNavigationMode::FirstPerson: modeName = "FIRST"; break;
     }
+    if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+        modeName = "DRIVE";
+    }
     const char* projectionName = camera != nullptr &&
         camera->Projection() == EnginePreview::EngineCore::Scene::ProjectionType::Orthographic
         ? "ORTHO" : "PERS";
@@ -1087,10 +1398,15 @@ std::string_view BuildOverlayText(const ActivityState& state,
     const std::size_t cameraCount = state.previewScene != nullptr
         ? state.previewScene->CameraCount() : 1u;
     const char* sceneName = state.activePreviewSceneIndex == kEarthPreviewScene ? "EARTH"
-        : (state.activePreviewSceneIndex == kTerrainPreviewScene ? "TERRAIN" : "SAMPLE");
+        : (state.activePreviewSceneIndex == kTerrainPreviewScene ? "TERRAIN"
+           : (state.activePreviewSceneIndex == kVehiclePreviewScene ? "VEHICLE" : "SAMPLE"));
 
     std::array<char, 16> viewLine{};
-    if (camera == nullptr) {
+    if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+        const int speedKph = std::clamp(static_cast<int>(std::lround(
+            state.vehicle.SpeedKilometersPerHour())), -99, 999);
+        std::snprintf(viewLine.data(), viewLine.size(), "SPD%+03dKPH", speedKph);
+    } else if (camera == nullptr) {
         std::snprintf(viewLine.data(), viewLine.size(), "DIST");
     } else if (camera->Projection() == EnginePreview::EngineCore::Scene::ProjectionType::Orthographic) {
         std::snprintf(viewLine.data(), viewLine.size(), "SIZE %.1f", camera->OrthographicHeight());
@@ -1117,6 +1433,11 @@ std::string_view BuildOverlayText(const ActivityState& state,
     if (state.activePreviewSceneIndex == kTerrainPreviewScene) {
         std::snprintf(subjectLine.data(), subjectLine.size(), "LOD%zu M%s R%s",
                       state.terrainLodLevel, metallicText.data(), roughnessText.data());
+    } else if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+        const char* const driveMode = state.vehicle.DriveMode() == VehicleDriveMode::Tracked
+            ? "TRACK" : "WHEEL";
+        std::snprintf(subjectLine.data(), subjectLine.size(), "%s LOD%s",
+                      driveMode, state.vehicleLodLevel == 0u ? "HI" : "LO");
     } else {
         std::snprintf(subjectLine.data(), subjectLine.size(), "MAT%zu M%s R%s",
                       state.selectedMaterialIndex + 1u, metallicText.data(), roughnessText.data());
@@ -1183,7 +1504,8 @@ void RunAndroidApp(android_app* app) {
     } else if (!InitializePreviewScene(state) ||
                !InitializeEarthScene(state) ||
                !InitializeTerrainScene(state) ||
-               !ActivatePreviewScene(state, kEarthPreviewScene)) {
+               !InitializeVehicleScene(state) ||
+               !ActivatePreviewScene(state, kVehiclePreviewScene)) {
         SetFallback(state, "SCENE INIT FAILED", "SEE LOGCAT FOR DETAILS");
     }
 
@@ -1217,10 +1539,15 @@ void RunAndroidApp(android_app* app) {
 
         state.engine.Update();
         if (state.previewScene != nullptr) {
+            if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+                state.vehicleFollowCamera.Update(state.previewScene->ActiveCamera(), state.vehicle,
+                                                  state.engine.Statistics().deltaSeconds);
+            }
             state.cameraTouchController.Update(state.previewScene->ActiveCamera(),
                                                state.engine.Statistics().deltaSeconds);
         }
         UpdateTerrainLod(state);
+        UpdateVehicleLod(state);
         UpdatePreviewCameraAspect(state, app);
         if (state.swapchainRecreatePending && state.renderer.IsReady()) {
             state.swapchainRecreatePending = false;
@@ -1236,8 +1563,16 @@ void RunAndroidApp(android_app* app) {
                                                                state.engine.Statistics(),
                                                                state.engine.GetInput().IsTouchDown(),
                                                                overlayBuffer);
+            std::array<char, 128> actionPanelBuffer{};
+            Graphics::VulkanRenderer::OverlayControls overlayControls{};
+            overlayControls.actionPanelText = BuildActionPanelText(state, actionPanelBuffer);
+            if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+                overlayControls.vehicleSteeringText = "STEER L/R";
+                overlayControls.vehiclePedalText = "BRAKE / GO";
+            }
             std::string error;
-            const Graphics::FrameResult frameResult = state.renderer.Draw(*state.previewScene, overlay, error);
+            const Graphics::FrameResult frameResult = state.renderer.Draw(
+                *state.previewScene, overlay, error, overlayControls);
             if (frameResult == Graphics::FrameResult::RecreateSwapchain) {
                 state.swapchainRecreatePending = true;
             } else if (frameResult == Graphics::FrameResult::Error) {
@@ -1252,7 +1587,14 @@ void RunAndroidApp(android_app* app) {
                     const double frameMilliseconds = hasGpuTime
                         ? metrics.gpuFrameMilliseconds
                         : state.engine.Statistics().deltaSeconds * 1000.0;
-                    if (state.activePreviewSceneIndex == kTerrainPreviewScene) {
+                    if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
+                        EP_LOG_INFO("Perf [%s / %s]: estimated GPU %.2f MiB, %s %.2f ms, vehicle %.1f km/h, %s LOD %zu.",
+                                    state.previewScene->Name().c_str(), state.renderer.DeviceName().c_str(),
+                                    estimatedMiB, hasGpuTime ? "GPU frame" : "engine delta",
+                                    frameMilliseconds, state.vehicle.SpeedKilometersPerHour(),
+                                    state.vehicle.DriveMode() == VehicleDriveMode::Tracked ? "track" : "wheel",
+                                    state.vehicleLodLevel);
+                    } else if (state.activePreviewSceneIndex == kTerrainPreviewScene) {
                         EP_LOG_INFO("Perf [%s / %s]: estimated GPU %.2f MiB, %s %.2f ms, terrain LOD %zu.",
                                     state.previewScene->Name().c_str(), state.renderer.DeviceName().c_str(),
                                     estimatedMiB, hasGpuTime ? "GPU frame" : "engine delta",
