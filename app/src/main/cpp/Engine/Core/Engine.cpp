@@ -90,9 +90,11 @@ void Engine::Update() noexcept {
     statistics_.elapsedSeconds = time_.ElapsedSeconds();
     statistics_.framesPerSecond = std::max(0.0, smoothedFramesPerSecond_);
     statistics_.frameCount = time_.FrameCount();
+    scenes_.Update(deltaSeconds);
 }
 
 void Engine::Shutdown() noexcept {
+    scenes_.Clear();
     if (!initialized_) {
         application_.Shutdown();
         return;

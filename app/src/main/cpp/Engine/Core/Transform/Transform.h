@@ -24,10 +24,18 @@ public:
                Math::Matrix4::Scaling(scale_);
     }
 
+    // The scene graph refreshes this cached matrix after local changes and
+    // parent propagation. No heap allocation is performed during the update.
+    constexpr const Math::Matrix4& WorldMatrix() const noexcept { return worldMatrix_; }
+    void UpdateWorldMatrix(const Math::Matrix4& parentWorld) noexcept {
+        worldMatrix_ = parentWorld * LocalMatrix();
+    }
+
 private:
     Math::Vector3 position_{};
     Math::Quaternion rotation_{};
     Math::Vector3 scale_{1.0f, 1.0f, 1.0f};
+    Math::Matrix4 worldMatrix_ = Math::Matrix4::Identity();
 };
 
 }  // namespace EnginePreview::EngineCore::Transform

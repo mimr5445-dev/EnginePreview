@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "Core/RenderSettings.h"
+#include "Engine/Scene/Scene.h"
 
 namespace EnginePreview::Graphics {
 
@@ -30,7 +31,9 @@ public:
 
     bool Initialize(ANativeWindow* window, std::string& error);
     bool RecreateSwapchain(std::string& error);
-    FrameResult Draw(std::string_view overlayText, std::string& error);
+    FrameResult Draw(const EnginePreview::EngineCore::Scene::Scene& scene,
+                     std::string_view overlayText,
+                     std::string& error);
     void Shutdown() noexcept;
 
     bool IsReady() const noexcept { return ready_; }
@@ -43,18 +46,24 @@ private:
     bool SelectPhysicalDevice(std::string& error);
     bool CreateLogicalDevice(std::string& error);
     bool CreateCommandPool(std::string& error);
+    bool CreateCubeMesh(std::string& error);
     bool CreateSwapchainResources(std::string& error);
+    bool CreateDepthResources(std::string& error);
     bool CreateRenderPass(std::string& error);
     bool CreateGraphicsPipeline(std::string& error);
+    bool CreateCubePipeline(std::string& error);
     bool CreateFramebuffers(std::string& error);
     bool CreateCommandBuffers(std::string& error);
     bool CreateSyncObjects(std::string& error);
     bool RecordCommandBuffer(VkCommandBuffer commandBuffer,
                              std::uint32_t imageIndex,
+                             const EnginePreview::EngineCore::Scene::Scene& scene,
                              std::string_view overlayText,
                              std::string& error);
 
     void DestroySyncObjects() noexcept;
+    void DestroyCubeMesh() noexcept;
+    void DestroyDepthResources() noexcept;
     void DestroySwapchainResources() noexcept;
     bool SetVulkanError(VkResult result, const char* operation, std::string& error) const;
 
@@ -73,12 +82,20 @@ private:
 
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkFormat swapchainFormat_ = VK_FORMAT_UNDEFINED;
+    VkFormat depthFormat_ = VK_FORMAT_UNDEFINED;
     VkExtent2D swapchainExtent_{};
     std::vector<VkImage> swapchainImages_;
     std::vector<VkImageView> imageViews_;
+    VkImage depthImage_ = VK_NULL_HANDLE;
+    VkDeviceMemory depthImageMemory_ = VK_NULL_HANDLE;
+    VkImageView depthImageView_ = VK_NULL_HANDLE;
     VkRenderPass renderPass_ = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline graphicsPipeline_ = VK_NULL_HANDLE;
+    VkPipelineLayout cubePipelineLayout_ = VK_NULL_HANDLE;
+    VkPipeline cubePipeline_ = VK_NULL_HANDLE;
+    VkBuffer cubeVertexBuffer_ = VK_NULL_HANDLE;
+    VkDeviceMemory cubeVertexMemory_ = VK_NULL_HANDLE;
     std::vector<VkFramebuffer> framebuffers_;
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> commandBuffers_;
