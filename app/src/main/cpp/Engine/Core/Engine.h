@@ -4,6 +4,7 @@
 #include "Engine/Core/Input/Input.h"
 #include "Engine/Core/Time/Time.h"
 #include "Engine/Core/Transform/Transform.h"
+#include "Engine/Scene/SceneManager.h"
 
 #include <cstdint>
 
@@ -41,12 +42,15 @@ public:
     const Time::Time& GetTime() const noexcept { return time_; }
     Transform::Transform& RootTransform() noexcept { return rootTransform_; }
     const Transform::Transform& RootTransform() const noexcept { return rootTransform_; }
+    Scene::SceneManager& Scenes() noexcept { return scenes_; }
+    const Scene::SceneManager& Scenes() const noexcept { return scenes_; }
 
 private:
     Application::Application application_{};
     Input::Input input_{};
     Time::Time time_{};
     Transform::Transform rootTransform_{};
+    Scene::SceneManager scenes_{};
     EngineStatistics statistics_{};
     double smoothedFramesPerSecond_ = 0.0;
     bool initialized_ = false;

@@ -15,7 +15,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v5
 
-      - name: Test Engine Core (host C++20)
+      - name: Test Engine Core and Scene (host C++20)
         run: |
           g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -pthread \
             -Iapp/src/main/cpp \
@@ -26,6 +26,11 @@ jobs:
             app/src/main/cpp/Engine/Core/Time/Time.cpp \
             app/src/main/cpp/Engine/Core/Input/Input.cpp \
             app/src/main/cpp/Engine/Core/Engine.cpp \
+            app/src/main/cpp/Engine/Scene/Camera.cpp \
+            app/src/main/cpp/Engine/Scene/Scene.cpp \
+            app/src/main/cpp/Engine/Scene/SceneGraph.cpp \
+            app/src/main/cpp/Engine/Scene/SceneManager.cpp \
+            app/src/main/cpp/Engine/Scene/SceneObject.cpp \
             -o /tmp/engine-core-tests
           /tmp/engine-core-tests
 

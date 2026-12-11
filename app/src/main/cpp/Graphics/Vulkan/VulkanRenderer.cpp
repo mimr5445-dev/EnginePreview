@@ -1,9 +1,11 @@
 #include "Graphics/Vulkan/VulkanRenderer.h"
 
 #include "Core/Log.h"
+#include "Graphics/Vulkan/Shaders/SceneShaders.h"
 #include "Graphics/Vulkan/Shaders/TriangleShaders.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <array>
 #include <cctype>
 #include <cstring>
@@ -18,6 +20,104 @@ constexpr std::uint32_t kOverlayLines = 5;
 constexpr std::uint32_t kOverlayCharactersPerLine = 16;
 constexpr std::uint32_t kOverlayCharacterCount = kOverlayLines * kOverlayCharactersPerLine;
 constexpr std::uint32_t kOverlayTextMargin = 12;
+
+struct CubeVertex {
+    float position[3];
+    float color[3];
+};
+static_assert(sizeof(CubeVertex) == sizeof(float) * 6);
+
+constexpr CubeVertex MakeCubeVertex(const EnginePreview::EngineCore::Math::Vector3& position,
+                                    const std::array<float, 3>& color) noexcept {
+    return {{position.x, position.y, position.z}, {color[0], color[1], color[2]}};
+}
+
+constexpr std::array<CubeVertex, 36> MakeCubeVertices() noexcept {
+    using EnginePreview::EngineCore::Math::Vector3;
+    constexpr std::array<std::array<Vector3, 4>, 6> faces{{
+        {{{-0.5f, -0.5f,  0.5f}, { 0.5f, -0.5f,  0.5f}, { 0.5f,  0.5f,  0.5f}, {-0.5f,  0.5f,  0.5f}}},
+        {{{ 0.5f, -0.5f, -0.5f}, {-0.5f, -0.5f, -0.5f}, {-0.5f,  0.5f, -0.5f}, { 0.5f,  0.5f, -0.5f}}},
+        {{{ 0.5f, -0.5f,  0.5f}, { 0.5f, -0.5f, -0.5f}, { 0.5f,  0.5f, -0.5f}, { 0.5f,  0.5f,  0.5f}}},
+        {{{-0.5f, -0.5f, -0.5f}, {-0.5f, -0.5f,  0.5f}, {-0.5f,  0.5f,  0.5f}, {-0.5f,  0.5f, -0.5f}}},
+        {{{-0.5f,  0.5f,  0.5f}, { 0.5f,  0.5f,  0.5f}, { 0.5f,  0.5f, -0.5f}, {-0.5f,  0.5f, -0.5f}}},
+        {{{-0.5f, -0.5f, -0.5f}, { 0.5f, -0.5f, -0.5f}, { 0.5f, -0.5f,  0.5f}, {-0.5f, -0.5f,  0.5f}}},
+    }};
+    constexpr std::array<std::array<float, 3>, 6> colors{{
+        {{0.95f, 0.28f, 0.24f}}, {{0.22f, 0.48f, 0.92f}},
+        {{0.98f, 0.68f, 0.22f}}, {{0.30f, 0.78f, 0.55f}},
+        {{0.75f, 0.38f, 0.90f}}, {{0.92f, 0.88f, 0.30f}},
+    }};
+    constexpr std::array<std::size_t, 6> triangleOrder{0, 1, 2, 0, 2, 3};
+
+    std::array<CubeVertex, 36> vertices{};
+    std::size_t outputIndex = 0;
+    for (std::size_t face = 0; face < faces.size(); ++face) {
+        for (const std::size_t corner : triangleOrder) {
+            vertices[outputIndex++] = MakeCubeVertex(faces[face][corner], colors[face]);
+        }
+    }
+    return vertices;
+}
+
+constexpr auto kCubeVertices = MakeCubeVertices();
+static_assert(sizeof(EnginePreview::EngineCore::Math::Matrix4) == sizeof(float) * 16);
+
+struct CubeDrawContext {
+    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+    const EnginePreview::EngineCore::Math::Matrix4* viewProjection = nullptr;
+};
+
+void DrawSceneCube(const EnginePreview::EngineCore::Scene::SceneObject& object,
+                   void* context) noexcept {
+    auto* const draw = static_cast<CubeDrawContext*>(context);
+    if (draw == nullptr || draw->viewProjection == nullptr ||
+        !object.IsActiveInHierarchy() || object.Primitive() != EnginePreview::EngineCore::Scene::ScenePrimitive::Cube) {
+        return;
+    }
+    const EnginePreview::EngineCore::Math::Matrix4 modelViewProjection =
+        *draw->viewProjection * object.WorldMatrix();
+    vkCmdPushConstants(draw->commandBuffer, draw->pipelineLayout,
+                       VK_SHADER_STAGE_VERTEX_BIT, 0,
+                       static_cast<std::uint32_t>(sizeof(modelViewProjection)),
+                       modelViewProjection.Data());
+    vkCmdDraw(draw->commandBuffer, static_cast<std::uint32_t>(kCubeVertices.size()), 1, 0, 0);
+}
+
+bool FindMemoryType(VkPhysicalDevice physicalDevice,
+                    std::uint32_t typeBits,
+                    VkMemoryPropertyFlags required,
+                    VkMemoryPropertyFlags preferred,
+                    std::uint32_t& memoryTypeIndex,
+                    VkMemoryPropertyFlags& selectedProperties) {
+    VkPhysicalDeviceMemoryProperties memoryProperties{};
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memoryProperties);
+
+    std::uint32_t fallbackIndex = UINT32_MAX;
+    VkMemoryPropertyFlags fallbackProperties = 0;
+    for (std::uint32_t index = 0; index < memoryProperties.memoryTypeCount; ++index) {
+        if ((typeBits & (1u << index)) == 0) {
+            continue;
+        }
+        const VkMemoryPropertyFlags properties = memoryProperties.memoryTypes[index].propertyFlags;
+        if ((properties & required) != required) {
+            continue;
+        }
+        if ((properties & preferred) == preferred) {
+            memoryTypeIndex = index;
+            selectedProperties = properties;
+            return true;
+        }
+        fallbackIndex = index;
+        fallbackProperties = properties;
+    }
+    if (fallbackIndex == UINT32_MAX) {
+        return false;
+    }
+    memoryTypeIndex = fallbackIndex;
+    selectedProperties = fallbackProperties;
+    return true;
+}
 
 struct OverlayPushConstants {
     std::uint32_t mode = 0;
@@ -202,6 +302,7 @@ bool VulkanRenderer::Initialize(ANativeWindow* window, std::string& error) {
         !SelectPhysicalDevice(error) ||
         !CreateLogicalDevice(error) ||
         !CreateCommandPool(error) ||
+        !CreateCubeMesh(error) ||
         !CreateSwapchainResources(error) ||
         !CreateSyncObjects(error)) {
         Shutdown();
@@ -383,6 +484,65 @@ bool VulkanRenderer::CreateCommandPool(std::string& error) {
     return result == VK_SUCCESS || SetVulkanError(result, "vkCreateCommandPool", error);
 }
 
+bool VulkanRenderer::CreateCubeMesh(std::string& error) {
+    VkBufferCreateInfo bufferInfo{};
+    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufferInfo.size = sizeof(kCubeVertices);
+    bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+    VkResult result = vkCreateBuffer(device_, &bufferInfo, nullptr, &cubeVertexBuffer_);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkCreateBuffer(cube vertices)", error);
+    }
+
+    VkMemoryRequirements requirements{};
+    vkGetBufferMemoryRequirements(device_, cubeVertexBuffer_, &requirements);
+    std::uint32_t memoryTypeIndex = 0;
+    VkMemoryPropertyFlags memoryProperties = 0;
+    if (!FindMemoryType(physicalDevice_, requirements.memoryTypeBits,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                        memoryTypeIndex, memoryProperties)) {
+        error = "Vulkan provides no host-visible memory type for the static cube mesh.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+
+    VkMemoryAllocateInfo allocationInfo{};
+    allocationInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocationInfo.allocationSize = requirements.size;
+    allocationInfo.memoryTypeIndex = memoryTypeIndex;
+    result = vkAllocateMemory(device_, &allocationInfo, nullptr, &cubeVertexMemory_);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkAllocateMemory(cube vertices)", error);
+    }
+    result = vkBindBufferMemory(device_, cubeVertexBuffer_, cubeVertexMemory_, 0);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkBindBufferMemory(cube vertices)", error);
+    }
+
+    void* mapped = nullptr;
+    result = vkMapMemory(device_, cubeVertexMemory_, 0, requirements.size, 0, &mapped);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkMapMemory(cube vertices)", error);
+    }
+    std::memcpy(mapped, kCubeVertices.data(), sizeof(kCubeVertices));
+    if ((memoryProperties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
+        VkMappedMemoryRange range{};
+        range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+        range.memory = cubeVertexMemory_;
+        range.offset = 0;
+        range.size = VK_WHOLE_SIZE;
+        result = vkFlushMappedMemoryRanges(device_, 1, &range);
+    }
+    vkUnmapMemory(device_, cubeVertexMemory_);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkFlushMappedMemoryRanges(cube vertices)", error);
+    }
+    return true;
+}
+
 bool VulkanRenderer::CreateSwapchainResources(std::string& error) {
     VkSurfaceCapabilitiesKHR capabilities{};
     VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice_, surface_, &capabilities);
@@ -538,10 +698,89 @@ bool VulkanRenderer::CreateSwapchainResources(std::string& error) {
         imageViews_.push_back(imageView);
     }
 
-    return CreateRenderPass(error) &&
+    return CreateDepthResources(error) &&
+           CreateRenderPass(error) &&
            CreateGraphicsPipeline(error) &&
+           CreateCubePipeline(error) &&
            CreateFramebuffers(error) &&
            CreateCommandBuffers(error);
+}
+
+bool VulkanRenderer::CreateDepthResources(std::string& error) {
+    constexpr std::array<VkFormat, 3> candidates{
+        VK_FORMAT_D32_SFLOAT,
+        VK_FORMAT_D24_UNORM_S8_UINT,
+        VK_FORMAT_D16_UNORM,
+    };
+    for (const VkFormat candidate : candidates) {
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice_, candidate, &properties);
+        if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0) {
+            depthFormat_ = candidate;
+            break;
+        }
+    }
+    if (depthFormat_ == VK_FORMAT_UNDEFINED) {
+        error = "The selected Vulkan device exposes no supported depth attachment format.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+
+    VkImageCreateInfo imageInfo{};
+    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.format = depthFormat_;
+    imageInfo.extent = {swapchainExtent_.width, swapchainExtent_.height, 1};
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    VkResult result = vkCreateImage(device_, &imageInfo, nullptr, &depthImage_);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkCreateImage(depth)", error);
+    }
+
+    VkMemoryRequirements requirements{};
+    vkGetImageMemoryRequirements(device_, depthImage_, &requirements);
+    std::uint32_t memoryTypeIndex = 0;
+    VkMemoryPropertyFlags memoryProperties = 0;
+    if (!FindMemoryType(physicalDevice_, requirements.memoryTypeBits, 0,
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                        memoryTypeIndex, memoryProperties)) {
+        error = "Vulkan provides no compatible memory type for the depth attachment.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+
+    VkMemoryAllocateInfo allocationInfo{};
+    allocationInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocationInfo.allocationSize = requirements.size;
+    allocationInfo.memoryTypeIndex = memoryTypeIndex;
+    result = vkAllocateMemory(device_, &allocationInfo, nullptr, &depthImageMemory_);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkAllocateMemory(depth)", error);
+    }
+    result = vkBindImageMemory(device_, depthImage_, depthImageMemory_, 0);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkBindImageMemory(depth)", error);
+    }
+
+    VkImageViewCreateInfo viewInfo{};
+    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    viewInfo.image = depthImage_;
+    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    viewInfo.format = depthFormat_;
+    viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    viewInfo.subresourceRange.baseMipLevel = 0;
+    viewInfo.subresourceRange.levelCount = 1;
+    viewInfo.subresourceRange.baseArrayLayer = 0;
+    viewInfo.subresourceRange.layerCount = 1;
+    result = vkCreateImageView(device_, &viewInfo, nullptr, &depthImageView_);
+    return result == VK_SUCCESS || SetVulkanError(result, "vkCreateImageView(depth)", error);
 }
 
 bool VulkanRenderer::CreateRenderPass(std::string& error) {
@@ -555,27 +794,48 @@ bool VulkanRenderer::CreateRenderPass(std::string& error) {
     colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     colorAttachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
+    VkAttachmentDescription depthAttachment{};
+    depthAttachment.format = depthFormat_;
+    depthAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depthAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depthAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depthAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    depthAttachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
     VkAttachmentReference colorReference{};
     colorReference.attachment = 0;
     colorReference.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkAttachmentReference depthReference{};
+    depthReference.attachment = 1;
+    depthReference.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     subpass.colorAttachmentCount = 1;
     subpass.pColorAttachments = &colorReference;
+    subpass.pDepthStencilAttachment = &depthReference;
 
     VkSubpassDependency dependency{};
     dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
     dependency.dstSubpass = 0;
-    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                              VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                              VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                              VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                              VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     dependency.srcAccessMask = 0;
-    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
+    const std::array<VkAttachmentDescription, 2> attachments{colorAttachment, depthAttachment};
     VkRenderPassCreateInfo createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    createInfo.attachmentCount = 1;
-    createInfo.pAttachments = &colorAttachment;
+    createInfo.attachmentCount = static_cast<std::uint32_t>(attachments.size());
+    createInfo.pAttachments = attachments.data();
     createInfo.subpassCount = 1;
     createInfo.pSubpasses = &subpass;
     createInfo.dependencyCount = 1;
@@ -659,6 +919,14 @@ bool VulkanRenderer::CreateGraphicsPipeline(std::string& error) {
     multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
+    VkPipelineDepthStencilStateCreateInfo depthStencil{};
+    depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    depthStencil.depthTestEnable = VK_FALSE;
+    depthStencil.depthWriteEnable = VK_FALSE;
+    depthStencil.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+    depthStencil.minDepthBounds = 0.0f;
+    depthStencil.maxDepthBounds = 1.0f;
+
     VkPipelineColorBlendAttachmentState colorBlendAttachment{};
     colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT |
                                           VK_COLOR_COMPONENT_G_BIT |
@@ -690,6 +958,7 @@ bool VulkanRenderer::CreateGraphicsPipeline(std::string& error) {
     pipelineInfo.pViewportState = &viewportState;
     pipelineInfo.pRasterizationState = &rasterization;
     pipelineInfo.pMultisampleState = &multisampling;
+    pipelineInfo.pDepthStencilState = &depthStencil;
     pipelineInfo.pColorBlendState = &colorBlending;
     pipelineInfo.pDynamicState = &dynamicState;
     pipelineInfo.layout = pipelineLayout_;
@@ -703,14 +972,146 @@ bool VulkanRenderer::CreateGraphicsPipeline(std::string& error) {
     return result == VK_SUCCESS || SetVulkanError(result, "vkCreateGraphicsPipelines", error);
 }
 
+bool VulkanRenderer::CreateCubePipeline(std::string& error) {
+    VkShaderModule vertexModule = VK_NULL_HANDLE;
+    VkShaderModule fragmentModule = VK_NULL_HANDLE;
+
+    VkShaderModuleCreateInfo shaderInfo{};
+    shaderInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    shaderInfo.codeSize = sizeof(Vulkan::Shaders::kCubeVertex);
+    shaderInfo.pCode = Vulkan::Shaders::kCubeVertex;
+    VkResult result = vkCreateShaderModule(device_, &shaderInfo, nullptr, &vertexModule);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkCreateShaderModule(cube vertex)", error);
+    }
+
+    shaderInfo.codeSize = sizeof(Vulkan::Shaders::kCubeFragment);
+    shaderInfo.pCode = Vulkan::Shaders::kCubeFragment;
+    result = vkCreateShaderModule(device_, &shaderInfo, nullptr, &fragmentModule);
+    if (result != VK_SUCCESS) {
+        vkDestroyShaderModule(device_, vertexModule, nullptr);
+        return SetVulkanError(result, "vkCreateShaderModule(cube fragment)", error);
+    }
+
+    VkPushConstantRange pushConstantRange{};
+    pushConstantRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    pushConstantRange.offset = 0;
+    pushConstantRange.size = static_cast<std::uint32_t>(sizeof(EnginePreview::EngineCore::Math::Matrix4));
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &pushConstantRange;
+    result = vkCreatePipelineLayout(device_, &layoutInfo, nullptr, &cubePipelineLayout_);
+    if (result != VK_SUCCESS) {
+        vkDestroyShaderModule(device_, fragmentModule, nullptr);
+        vkDestroyShaderModule(device_, vertexModule, nullptr);
+        return SetVulkanError(result, "vkCreatePipelineLayout(cube)", error);
+    }
+
+    std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages{};
+    shaderStages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    shaderStages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    shaderStages[0].module = vertexModule;
+    shaderStages[0].pName = "main";
+    shaderStages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    shaderStages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    shaderStages[1].module = fragmentModule;
+    shaderStages[1].pName = "main";
+
+    VkVertexInputBindingDescription vertexBinding{};
+    vertexBinding.binding = 0;
+    vertexBinding.stride = sizeof(CubeVertex);
+    vertexBinding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    const std::array<VkVertexInputAttributeDescription, 2> vertexAttributes{{
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(CubeVertex, position))},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(CubeVertex, color))},
+    }};
+    VkPipelineVertexInputStateCreateInfo vertexInput{};
+    vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vertexInput.vertexBindingDescriptionCount = 1;
+    vertexInput.pVertexBindingDescriptions = &vertexBinding;
+    vertexInput.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(vertexAttributes.size());
+    vertexInput.pVertexAttributeDescriptions = vertexAttributes.data();
+
+    VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
+    inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+    VkPipelineViewportStateCreateInfo viewportState{};
+    viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    viewportState.viewportCount = 1;
+    viewportState.scissorCount = 1;
+
+    VkPipelineRasterizationStateCreateInfo rasterization{};
+    rasterization.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rasterization.polygonMode = VK_POLYGON_MODE_FILL;
+    rasterization.cullMode = VK_CULL_MODE_NONE;
+    rasterization.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rasterization.lineWidth = 1.0f;
+
+    VkPipelineMultisampleStateCreateInfo multisampling{};
+    multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    VkPipelineDepthStencilStateCreateInfo depthStencil{};
+    depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    depthStencil.depthTestEnable = VK_TRUE;
+    depthStencil.depthWriteEnable = VK_TRUE;
+    depthStencil.depthCompareOp = VK_COMPARE_OP_LESS;
+    depthStencil.minDepthBounds = 0.0f;
+    depthStencil.maxDepthBounds = 1.0f;
+
+    VkPipelineColorBlendAttachmentState colorBlendAttachment{};
+    colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT |
+                                          VK_COLOR_COMPONENT_G_BIT |
+                                          VK_COLOR_COMPONENT_B_BIT |
+                                          VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo colorBlending{};
+    colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    colorBlending.attachmentCount = 1;
+    colorBlending.pAttachments = &colorBlendAttachment;
+
+    const std::array<VkDynamicState, 2> dynamicStates{
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR,
+    };
+    VkPipelineDynamicStateCreateInfo dynamicState{};
+    dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamicState.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
+    dynamicState.pDynamicStates = dynamicStates.data();
+
+    VkGraphicsPipelineCreateInfo pipelineInfo{};
+    pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    pipelineInfo.stageCount = static_cast<std::uint32_t>(shaderStages.size());
+    pipelineInfo.pStages = shaderStages.data();
+    pipelineInfo.pVertexInputState = &vertexInput;
+    pipelineInfo.pInputAssemblyState = &inputAssembly;
+    pipelineInfo.pViewportState = &viewportState;
+    pipelineInfo.pRasterizationState = &rasterization;
+    pipelineInfo.pMultisampleState = &multisampling;
+    pipelineInfo.pDepthStencilState = &depthStencil;
+    pipelineInfo.pColorBlendState = &colorBlending;
+    pipelineInfo.pDynamicState = &dynamicState;
+    pipelineInfo.layout = cubePipelineLayout_;
+    pipelineInfo.renderPass = renderPass_;
+    pipelineInfo.subpass = 0;
+    pipelineInfo.basePipelineIndex = -1;
+
+    result = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &cubePipeline_);
+    vkDestroyShaderModule(device_, fragmentModule, nullptr);
+    vkDestroyShaderModule(device_, vertexModule, nullptr);
+    return result == VK_SUCCESS || SetVulkanError(result, "vkCreateGraphicsPipelines(cube)", error);
+}
+
 bool VulkanRenderer::CreateFramebuffers(std::string& error) {
     framebuffers_.reserve(imageViews_.size());
     for (const VkImageView imageView : imageViews_) {
+        const std::array<VkImageView, 2> attachments{imageView, depthImageView_};
         VkFramebufferCreateInfo createInfo{};
         createInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
         createInfo.renderPass = renderPass_;
-        createInfo.attachmentCount = 1;
-        createInfo.pAttachments = &imageView;
+        createInfo.attachmentCount = static_cast<std::uint32_t>(attachments.size());
+        createInfo.pAttachments = attachments.data();
         createInfo.width = swapchainExtent_.width;
         createInfo.height = swapchainExtent_.height;
         createInfo.layers = 1;
@@ -771,6 +1172,7 @@ bool VulkanRenderer::CreateSyncObjects(std::string& error) {
 
 bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
                                          std::uint32_t imageIndex,
+                                         const EnginePreview::EngineCore::Scene::Scene& scene,
                                          std::string_view overlayText,
                                          std::string& error) {
     VkResult result = vkResetCommandBuffer(commandBuffer, 0);
@@ -785,11 +1187,13 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
         return SetVulkanError(result, "vkBeginCommandBuffer", error);
     }
 
-    VkClearValue clearValue{};
-    clearValue.color.float32[0] = settings_.background.red;
-    clearValue.color.float32[1] = settings_.background.green;
-    clearValue.color.float32[2] = settings_.background.blue;
-    clearValue.color.float32[3] = settings_.background.alpha;
+    std::array<VkClearValue, 2> clearValues{};
+    clearValues[0].color.float32[0] = settings_.background.red;
+    clearValues[0].color.float32[1] = settings_.background.green;
+    clearValues[0].color.float32[2] = settings_.background.blue;
+    clearValues[0].color.float32[3] = settings_.background.alpha;
+    clearValues[1].depthStencil.depth = 1.0f;
+    clearValues[1].depthStencil.stencil = 0;
 
     VkRenderPassBeginInfo renderPassInfo{};
     renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -797,8 +1201,8 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
     renderPassInfo.framebuffer = framebuffers_[imageIndex];
     renderPassInfo.renderArea.offset = {0, 0};
     renderPassInfo.renderArea.extent = swapchainExtent_;
-    renderPassInfo.clearValueCount = 1;
-    renderPassInfo.pClearValues = &clearValue;
+    renderPassInfo.clearValueCount = static_cast<std::uint32_t>(clearValues.size());
+    renderPassInfo.pClearValues = clearValues.data();
 
     vkCmdBeginRenderPass(commandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline_);
@@ -822,6 +1226,17 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, static_cast<std::uint32_t>(sizeof(triangleConstants)), &triangleConstants);
     vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+
+    if (scene.IsActive() && scene.Graph().ObjectCount() > 0) {
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, cubePipeline_);
+        const VkDeviceSize vertexOffset = 0;
+        vkCmdBindVertexBuffers(commandBuffer, 0, 1, &cubeVertexBuffer_, &vertexOffset);
+        const EnginePreview::EngineCore::Math::Matrix4 viewProjection =
+            scene.ActiveCamera().ViewProjectionMatrix();
+        CubeDrawContext drawContext{commandBuffer, cubePipelineLayout_, &viewProjection};
+        scene.Graph().Traverse(DrawSceneCube, &drawContext);
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline_);
+    }
 
     if (!overlayText.empty() && swapchainExtent_.width > kOverlayTextMargin &&
         swapchainExtent_.height > kOverlayTextMargin) {
@@ -874,7 +1289,9 @@ bool VulkanRenderer::RecreateSwapchain(std::string& error) {
     return true;
 }
 
-FrameResult VulkanRenderer::Draw(std::string_view overlayText, std::string& error) {
+FrameResult VulkanRenderer::Draw(const EnginePreview::EngineCore::Scene::Scene& scene,
+                                 std::string_view overlayText,
+                                 std::string& error) {
     error.clear();
     if (!ready_) {
         error = "Vulkan renderer is not ready.";
@@ -914,7 +1331,7 @@ FrameResult VulkanRenderer::Draw(std::string_view overlayText, std::string& erro
         return FrameResult::Error;
     }
 
-    if (!RecordCommandBuffer(commandBuffers_[imageIndex], imageIndex, overlayText, error)) {
+    if (!RecordCommandBuffer(commandBuffers_[imageIndex], imageIndex, scene, overlayText, error)) {
         ready_ = false;
         return FrameResult::Error;
     }
@@ -988,6 +1405,33 @@ void VulkanRenderer::DestroySyncObjects() noexcept {
     }
 }
 
+void VulkanRenderer::DestroyCubeMesh() noexcept {
+    if (device_ != VK_NULL_HANDLE && cubeVertexBuffer_ != VK_NULL_HANDLE) {
+        vkDestroyBuffer(device_, cubeVertexBuffer_, nullptr);
+    }
+    cubeVertexBuffer_ = VK_NULL_HANDLE;
+    if (device_ != VK_NULL_HANDLE && cubeVertexMemory_ != VK_NULL_HANDLE) {
+        vkFreeMemory(device_, cubeVertexMemory_, nullptr);
+    }
+    cubeVertexMemory_ = VK_NULL_HANDLE;
+}
+
+void VulkanRenderer::DestroyDepthResources() noexcept {
+    if (device_ != VK_NULL_HANDLE && depthImageView_ != VK_NULL_HANDLE) {
+        vkDestroyImageView(device_, depthImageView_, nullptr);
+    }
+    depthImageView_ = VK_NULL_HANDLE;
+    if (device_ != VK_NULL_HANDLE && depthImage_ != VK_NULL_HANDLE) {
+        vkDestroyImage(device_, depthImage_, nullptr);
+    }
+    depthImage_ = VK_NULL_HANDLE;
+    if (device_ != VK_NULL_HANDLE && depthImageMemory_ != VK_NULL_HANDLE) {
+        vkFreeMemory(device_, depthImageMemory_, nullptr);
+    }
+    depthImageMemory_ = VK_NULL_HANDLE;
+    depthFormat_ = VK_FORMAT_UNDEFINED;
+}
+
 void VulkanRenderer::DestroySwapchainResources() noexcept {
     if (device_ == VK_NULL_HANDLE) {
         commandBuffers_.clear();
@@ -998,6 +1442,9 @@ void VulkanRenderer::DestroySwapchainResources() noexcept {
         renderPass_ = VK_NULL_HANDLE;
         pipelineLayout_ = VK_NULL_HANDLE;
         graphicsPipeline_ = VK_NULL_HANDLE;
+        cubePipelineLayout_ = VK_NULL_HANDLE;
+        cubePipeline_ = VK_NULL_HANDLE;
+        DestroyDepthResources();
         return;
     }
 
@@ -1011,6 +1458,7 @@ void VulkanRenderer::DestroySwapchainResources() noexcept {
         }
     }
     framebuffers_.clear();
+    DestroyDepthResources();
 
     if (graphicsPipeline_ != VK_NULL_HANDLE) {
         vkDestroyPipeline(device_, graphicsPipeline_, nullptr);
@@ -1019,6 +1467,14 @@ void VulkanRenderer::DestroySwapchainResources() noexcept {
     if (pipelineLayout_ != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
         pipelineLayout_ = VK_NULL_HANDLE;
+    }
+    if (cubePipeline_ != VK_NULL_HANDLE) {
+        vkDestroyPipeline(device_, cubePipeline_, nullptr);
+        cubePipeline_ = VK_NULL_HANDLE;
+    }
+    if (cubePipelineLayout_ != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(device_, cubePipelineLayout_, nullptr);
+        cubePipelineLayout_ = VK_NULL_HANDLE;
     }
     if (renderPass_ != VK_NULL_HANDLE) {
         vkDestroyRenderPass(device_, renderPass_, nullptr);
@@ -1037,6 +1493,7 @@ void VulkanRenderer::DestroySwapchainResources() noexcept {
         swapchain_ = VK_NULL_HANDLE;
     }
     swapchainFormat_ = VK_FORMAT_UNDEFINED;
+    depthFormat_ = VK_FORMAT_UNDEFINED;
     swapchainExtent_ = {};
 }
 
@@ -1048,6 +1505,7 @@ void VulkanRenderer::Shutdown() noexcept {
 
     DestroySyncObjects();
     DestroySwapchainResources();
+    DestroyCubeMesh();
 
     if (device_ != VK_NULL_HANDLE && commandPool_ != VK_NULL_HANDLE) {
         vkDestroyCommandPool(device_, commandPool_, nullptr);

@@ -4,6 +4,7 @@
 #include "Core/RenderSettings.h"
 #include "Engine/Core/Engine.h"
 #include "Engine/Core/Logger/Logger.h"
+#include "Engine/Scene/Scene.h"
 #include "Graphics/Vulkan/VulkanRenderer.h"
 #include "Platform/Android/FallbackScreen.h"
 
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -32,9 +34,15 @@ using EnginePreview::EngineCore::Input::TouchEvent;
 using EnginePreview::EngineCore::Input::TouchPhase;
 using EnginePreview::EngineCore::Logging::LogLevel;
 using EnginePreview::EngineCore::Logging::Logger;
+using EnginePreview::EngineCore::Scene::Scene;
+using EnginePreview::EngineCore::Scene::SceneObject;
+using EnginePreview::EngineCore::Scene::ScenePrimitive;
 
 struct ActivityState {
     Engine engine{};
+    Scene* previewScene = nullptr;
+    EnginePreview::EngineCore::Scene::SceneObjectId previewCubeId = 0;
+    float cubeRotationRadians = 0.0f;
     Core::RenderSettings renderSettings{};
     Graphics::VulkanRenderer renderer{renderSettings};
     bool resumed = false;
@@ -79,6 +87,58 @@ void SetFallback(ActivityState& state, const char* headline, const char* detail)
     state.fallbackHeadline = headline;
     state.fallbackDetail = detail;
     state.fallbackDirty = true;
+}
+
+bool InitializePreviewScene(ActivityState& state) {
+    Scene& scene = state.engine.Scenes().CreateScene("Engine Preview Scene");
+    SceneObject* const root = scene.Graph().AddObject("Scene Root");
+    if (root == nullptr) {
+        return false;
+    }
+    SceneObject* const cube = scene.Graph().AddObject("Rotating Cube", root);
+    if (cube == nullptr) {
+        return false;
+    }
+    cube->SetPrimitive(ScenePrimitive::Cube);
+    cube->GetTransform().SetScale({1.35f, 1.35f, 1.35f});
+
+    state.previewScene = &scene;
+    state.previewCubeId = cube->Id();
+    scene.ActiveCamera().SetVerticalFieldOfViewDegrees(52.0f);
+    scene.ActiveCamera().SetOrbitTarget({0.0f, 0.0f, 0.0f});
+    scene.ActiveCamera().SetOrbitDistance(4.2f);
+    scene.SetUpdateCallback([](Scene& updatedScene, double deltaSeconds, void* context) noexcept {
+        auto* const activity = static_cast<ActivityState*>(context);
+        if (activity == nullptr) {
+            return;
+        }
+        const float animationDelta = std::clamp(static_cast<float>(deltaSeconds), 0.0f, 0.1f);
+        constexpr float speed = 0.85f;
+        constexpr float twoPi = 6.28318530717958647692f;
+        activity->cubeRotationRadians = std::remainder(
+            activity->cubeRotationRadians + animationDelta * speed, twoPi);
+        SceneObject* const animatedCube = updatedScene.Graph().FindObject(activity->previewCubeId);
+        if (animatedCube != nullptr) {
+            const auto yaw = EnginePreview::EngineCore::Math::Quaternion::FromAxisAngle(
+                {0.0f, 1.0f, 0.0f}, activity->cubeRotationRadians);
+            const auto pitch = EnginePreview::EngineCore::Math::Quaternion::FromAxisAngle(
+                {1.0f, 0.0f, 0.0f}, activity->cubeRotationRadians * 0.63f);
+            animatedCube->GetTransform().SetRotation(yaw * pitch);
+        }
+    }, &state);
+    return state.engine.Scenes().ActivateScene(scene.Id());
+}
+
+void UpdatePreviewCameraAspect(ActivityState& state, const android_app* app) noexcept {
+    if (state.previewScene == nullptr || app == nullptr || app->window == nullptr) {
+        return;
+    }
+    const std::int32_t width = ANativeWindow_getWidth(app->window);
+    const std::int32_t height = ANativeWindow_getHeight(app->window);
+    if (width > 0 && height > 0) {
+        state.previewScene->ActiveCamera().SetAspectRatio(
+            static_cast<float>(width) / static_cast<float>(height));
+    }
 }
 
 void HandleRendererFailure(ActivityState& state, const char* headline, const std::string& error) {
@@ -164,9 +224,24 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
                 return 0;
             }
             for (std::size_t index = 0; index < pointerCount; ++index) {
-                if (AMotionEvent_getPointerId(event, index) == input.PrimaryTouch().pointerId) {
-                    return submitAt(index, TouchPhase::Moved) ? 1 : 0;
+                if (AMotionEvent_getPointerId(event, index) != input.PrimaryTouch().pointerId) {
+                    continue;
                 }
+                const auto previousPosition = input.PrimaryTouch().position;
+                const EnginePreview::EngineCore::Math::Vector2 nextPosition{
+                    AMotionEvent_getX(event, index), AMotionEvent_getY(event, index)};
+                if (!input.SubmitTouch({TouchPhase::Moved,
+                                        AMotionEvent_getPointerId(event, index),
+                                        nextPosition})) {
+                    return 0;
+                }
+                if (state->previewScene != nullptr) {
+                    constexpr float radiansPerPixel = 0.006f;
+                    state->previewScene->ActiveCamera().Orbit(
+                        (previousPosition.x - nextPosition.x) * radiansPerPixel,
+                        (previousPosition.y - nextPosition.y) * radiansPerPixel);
+                }
+                return 1;
             }
             return 0;
         }
@@ -326,6 +401,8 @@ void RunAndroidApp(android_app* app) {
 
     if (!state.engine.Initialize()) {
         SetFallback(state, "ENGINE INIT FAILED", "SEE LOGCAT FOR DETAILS");
+    } else if (!InitializePreviewScene(state)) {
+        SetFallback(state, "SCENE INIT FAILED", "SEE LOGCAT FOR DETAILS");
     }
 
     while (app->destroyRequested == 0) {
@@ -357,6 +434,7 @@ void RunAndroidApp(android_app* app) {
         }
 
         state.engine.Update();
+        UpdatePreviewCameraAspect(state, app);
         if (state.swapchainRecreatePending && state.renderer.IsReady()) {
             state.swapchainRecreatePending = false;
             std::string error;
@@ -365,13 +443,13 @@ void RunAndroidApp(android_app* app) {
             }
         }
 
-        if (state.renderer.IsReady()) {
+        if (state.renderer.IsReady() && state.previewScene != nullptr) {
             std::array<char, 96> overlayBuffer{};
             const std::string_view overlay = BuildOverlayText(state.engine.Statistics(),
                                                                state.engine.GetInput().IsTouchDown(),
                                                                overlayBuffer);
             std::string error;
-            const Graphics::FrameResult frameResult = state.renderer.Draw(overlay, error);
+            const Graphics::FrameResult frameResult = state.renderer.Draw(*state.previewScene, overlay, error);
             if (frameResult == Graphics::FrameResult::RecreateSwapchain) {
                 state.swapchainRecreatePending = true;
             } else if (frameResult == Graphics::FrameResult::Error) {
