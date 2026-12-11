@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Engine/Core/Transform/Transform.h"
+#include "Engine/Geometry/Material.h"
+#include "Engine/Geometry/Mesh.h"
 
 #include <cstdint>
 #include <string>
@@ -11,13 +13,8 @@ namespace EnginePreview::EngineCore::Scene {
 
 using SceneObjectId = std::uint64_t;
 
-enum class ScenePrimitive : std::uint8_t {
-    None,
-    Cube,
-};
-
-// A CPU-side scene node. Geometry is described with a backend-neutral primitive
-// tag; the renderer decides how that primitive is represented on the GPU.
+// A CPU-side scene node that references shared, backend-neutral geometry and
+// material resources; renderers decide how those resources map to the GPU.
 class SceneObject final {
 public:
     SceneObject(const SceneObject&) = delete;
@@ -37,8 +34,10 @@ public:
     const Transform::Transform& GetTransform() const noexcept { return transform_; }
     const Math::Matrix4& WorldMatrix() const noexcept { return transform_.WorldMatrix(); }
 
-    ScenePrimitive Primitive() const noexcept { return primitive_; }
-    void SetPrimitive(ScenePrimitive primitive) noexcept { primitive_ = primitive; }
+    const Geometry::MeshPtr& MeshResource() const noexcept { return mesh_; }
+    void SetMesh(Geometry::MeshPtr mesh) noexcept { mesh_ = std::move(mesh); }
+    const Geometry::Material& GetMaterial() const noexcept { return material_; }
+    void SetMaterial(const Geometry::Material& material) noexcept { material_ = material; }
 
     SceneObject* Parent() noexcept { return parent_; }
     const SceneObject* Parent() const noexcept { return parent_; }
@@ -53,8 +52,9 @@ private:
     std::string name_;
     bool active_ = true;
     bool activeInHierarchy_ = true;
-    ScenePrimitive primitive_ = ScenePrimitive::None;
     Transform::Transform transform_{};
+    Geometry::MeshPtr mesh_{};
+    Geometry::Material material_{};
     SceneObject* parent_ = nullptr;
     std::vector<SceneObject*> children_;
 };

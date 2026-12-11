@@ -1,7 +1,7 @@
 #include "Graphics/Vulkan/VulkanRenderer.h"
 
 #include "Core/Log.h"
-#include "Graphics/Vulkan/Shaders/SceneShaders.h"
+#include "Graphics/Vulkan/Shaders/MeshShaders.h"
 #include "Graphics/Vulkan/Shaders/TriangleShaders.h"
 
 #include <algorithm>
@@ -9,6 +9,7 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <cmath>
 #include <limits>
 #include <string>
 #include <vector>
@@ -21,67 +22,69 @@ constexpr std::uint32_t kOverlayCharactersPerLine = 16;
 constexpr std::uint32_t kOverlayCharacterCount = kOverlayLines * kOverlayCharactersPerLine;
 constexpr std::uint32_t kOverlayTextMargin = 12;
 
-struct CubeVertex {
-    float position[3];
-    float color[3];
+using EnginePreview::EngineCore::Geometry::Material;
+using EnginePreview::EngineCore::Geometry::Vertex;
+using EnginePreview::EngineCore::Math::Matrix4;
+
+struct alignas(16) MeshPushConstants final {
+    Matrix4 modelViewProjection{};
+    std::array<float, 12> normalMatrix{};
+    std::array<float, 4> baseColor{};
 };
-static_assert(sizeof(CubeVertex) == sizeof(float) * 6);
+static_assert(sizeof(MeshPushConstants) == 128,
+              "Mesh draw constants must fit Vulkan's guaranteed push-constant size.");
+static_assert(offsetof(MeshPushConstants, normalMatrix) == 64);
+static_assert(offsetof(MeshPushConstants, baseColor) == 112);
+static_assert(sizeof(Matrix4) == sizeof(float) * 16);
 
-constexpr CubeVertex MakeCubeVertex(const EnginePreview::EngineCore::Math::Vector3& position,
-                                    const std::array<float, 3>& color) noexcept {
-    return {{position.x, position.y, position.z}, {color[0], color[1], color[2]}};
-}
+void SetNormalMatrix(const Matrix4& worldMatrix, MeshPushConstants& constants) noexcept {
+    const float a = worldMatrix(0, 0);
+    const float b = worldMatrix(0, 1);
+    const float c = worldMatrix(0, 2);
+    const float d = worldMatrix(1, 0);
+    const float e = worldMatrix(1, 1);
+    const float f = worldMatrix(1, 2);
+    const float g = worldMatrix(2, 0);
+    const float h = worldMatrix(2, 1);
+    const float i = worldMatrix(2, 2);
 
-constexpr std::array<CubeVertex, 36> MakeCubeVertices() noexcept {
-    using EnginePreview::EngineCore::Math::Vector3;
-    constexpr std::array<std::array<Vector3, 4>, 6> faces{{
-        {{{-0.5f, -0.5f,  0.5f}, { 0.5f, -0.5f,  0.5f}, { 0.5f,  0.5f,  0.5f}, {-0.5f,  0.5f,  0.5f}}},
-        {{{ 0.5f, -0.5f, -0.5f}, {-0.5f, -0.5f, -0.5f}, {-0.5f,  0.5f, -0.5f}, { 0.5f,  0.5f, -0.5f}}},
-        {{{ 0.5f, -0.5f,  0.5f}, { 0.5f, -0.5f, -0.5f}, { 0.5f,  0.5f, -0.5f}, { 0.5f,  0.5f,  0.5f}}},
-        {{{-0.5f, -0.5f, -0.5f}, {-0.5f, -0.5f,  0.5f}, {-0.5f,  0.5f,  0.5f}, {-0.5f,  0.5f, -0.5f}}},
-        {{{-0.5f,  0.5f,  0.5f}, { 0.5f,  0.5f,  0.5f}, { 0.5f,  0.5f, -0.5f}, {-0.5f,  0.5f, -0.5f}}},
-        {{{-0.5f, -0.5f, -0.5f}, { 0.5f, -0.5f, -0.5f}, { 0.5f, -0.5f,  0.5f}, {-0.5f, -0.5f,  0.5f}}},
+    const std::array<std::array<float, 3>, 3> cofactors{{
+        {{e * i - f * h, f * g - d * i, d * h - e * g}},
+        {{c * h - b * i, a * i - c * g, b * g - a * h}},
+        {{b * f - c * e, c * d - a * f, a * e - b * d}},
     }};
-    constexpr std::array<std::array<float, 3>, 6> colors{{
-        {{0.95f, 0.28f, 0.24f}}, {{0.22f, 0.48f, 0.92f}},
-        {{0.98f, 0.68f, 0.22f}}, {{0.30f, 0.78f, 0.55f}},
-        {{0.75f, 0.38f, 0.90f}}, {{0.92f, 0.88f, 0.30f}},
-    }};
-    constexpr std::array<std::size_t, 6> triangleOrder{0, 1, 2, 0, 2, 3};
-
-    std::array<CubeVertex, 36> vertices{};
-    std::size_t outputIndex = 0;
-    for (std::size_t face = 0; face < faces.size(); ++face) {
-        for (const std::size_t corner : triangleOrder) {
-            vertices[outputIndex++] = MakeCubeVertex(faces[face][corner], colors[face]);
-        }
-    }
-    return vertices;
-}
-
-constexpr auto kCubeVertices = MakeCubeVertices();
-static_assert(sizeof(EnginePreview::EngineCore::Math::Matrix4) == sizeof(float) * 16);
-
-struct CubeDrawContext {
-    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
-    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    const EnginePreview::EngineCore::Math::Matrix4* viewProjection = nullptr;
-};
-
-void DrawSceneCube(const EnginePreview::EngineCore::Scene::SceneObject& object,
-                   void* context) noexcept {
-    auto* const draw = static_cast<CubeDrawContext*>(context);
-    if (draw == nullptr || draw->viewProjection == nullptr ||
-        !object.IsActiveInHierarchy() || object.Primitive() != EnginePreview::EngineCore::Scene::ScenePrimitive::Cube) {
+    const float determinant = a * cofactors[0][0] +
+                              b * cofactors[0][1] +
+                              c * cofactors[0][2];
+    constants.normalMatrix.fill(0.0f);
+    if (!std::isfinite(determinant) || std::abs(determinant) < 1.0e-8f) {
+        constants.normalMatrix[0] = 1.0f;
+        constants.normalMatrix[5] = 1.0f;
+        constants.normalMatrix[10] = 1.0f;
         return;
     }
-    const EnginePreview::EngineCore::Math::Matrix4 modelViewProjection =
-        *draw->viewProjection * object.WorldMatrix();
-    vkCmdPushConstants(draw->commandBuffer, draw->pipelineLayout,
-                       VK_SHADER_STAGE_VERTEX_BIT, 0,
-                       static_cast<std::uint32_t>(sizeof(modelViewProjection)),
-                       modelViewProjection.Data());
-    vkCmdDraw(draw->commandBuffer, static_cast<std::uint32_t>(kCubeVertices.size()), 1, 0, 0);
+
+    const float inverseDeterminant = 1.0f / determinant;
+    for (std::size_t column = 0; column < 3; ++column) {
+        for (std::size_t row = 0; row < 3; ++row) {
+            // std430 mat3 columns have a 16-byte stride in push constants.
+            constants.normalMatrix[column * 4 + row] =
+                cofactors[row][column] * inverseDeterminant;
+        }
+    }
+}
+
+float SafeMaterialChannel(float value, float fallback = 1.0f) noexcept {
+    return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : fallback;
+}
+
+void SetMaterialColor(const Material& material, MeshPushConstants& constants) noexcept {
+    constants.baseColor = {
+        SafeMaterialChannel(material.baseColor.x),
+        SafeMaterialChannel(material.baseColor.y),
+        SafeMaterialChannel(material.baseColor.z),
+        SafeMaterialChannel(material.opacity),
+    };
 }
 
 bool FindMemoryType(VkPhysicalDevice physicalDevice,
@@ -302,7 +305,6 @@ bool VulkanRenderer::Initialize(ANativeWindow* window, std::string& error) {
         !SelectPhysicalDevice(error) ||
         !CreateLogicalDevice(error) ||
         !CreateCommandPool(error) ||
-        !CreateCubeMesh(error) ||
         !CreateSwapchainResources(error) ||
         !CreateSyncObjects(error)) {
         Shutdown();
@@ -484,65 +486,6 @@ bool VulkanRenderer::CreateCommandPool(std::string& error) {
     return result == VK_SUCCESS || SetVulkanError(result, "vkCreateCommandPool", error);
 }
 
-bool VulkanRenderer::CreateCubeMesh(std::string& error) {
-    VkBufferCreateInfo bufferInfo{};
-    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufferInfo.size = sizeof(kCubeVertices);
-    bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-
-    VkResult result = vkCreateBuffer(device_, &bufferInfo, nullptr, &cubeVertexBuffer_);
-    if (result != VK_SUCCESS) {
-        return SetVulkanError(result, "vkCreateBuffer(cube vertices)", error);
-    }
-
-    VkMemoryRequirements requirements{};
-    vkGetBufferMemoryRequirements(device_, cubeVertexBuffer_, &requirements);
-    std::uint32_t memoryTypeIndex = 0;
-    VkMemoryPropertyFlags memoryProperties = 0;
-    if (!FindMemoryType(physicalDevice_, requirements.memoryTypeBits,
-                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                        memoryTypeIndex, memoryProperties)) {
-        error = "Vulkan provides no host-visible memory type for the static cube mesh.";
-        EP_LOG_ERROR("%s", error.c_str());
-        return false;
-    }
-
-    VkMemoryAllocateInfo allocationInfo{};
-    allocationInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocationInfo.allocationSize = requirements.size;
-    allocationInfo.memoryTypeIndex = memoryTypeIndex;
-    result = vkAllocateMemory(device_, &allocationInfo, nullptr, &cubeVertexMemory_);
-    if (result != VK_SUCCESS) {
-        return SetVulkanError(result, "vkAllocateMemory(cube vertices)", error);
-    }
-    result = vkBindBufferMemory(device_, cubeVertexBuffer_, cubeVertexMemory_, 0);
-    if (result != VK_SUCCESS) {
-        return SetVulkanError(result, "vkBindBufferMemory(cube vertices)", error);
-    }
-
-    void* mapped = nullptr;
-    result = vkMapMemory(device_, cubeVertexMemory_, 0, requirements.size, 0, &mapped);
-    if (result != VK_SUCCESS) {
-        return SetVulkanError(result, "vkMapMemory(cube vertices)", error);
-    }
-    std::memcpy(mapped, kCubeVertices.data(), sizeof(kCubeVertices));
-    if ((memoryProperties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
-        VkMappedMemoryRange range{};
-        range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-        range.memory = cubeVertexMemory_;
-        range.offset = 0;
-        range.size = VK_WHOLE_SIZE;
-        result = vkFlushMappedMemoryRanges(device_, 1, &range);
-    }
-    vkUnmapMemory(device_, cubeVertexMemory_);
-    if (result != VK_SUCCESS) {
-        return SetVulkanError(result, "vkFlushMappedMemoryRanges(cube vertices)", error);
-    }
-    return true;
-}
-
 bool VulkanRenderer::CreateSwapchainResources(std::string& error) {
     VkSurfaceCapabilitiesKHR capabilities{};
     VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice_, surface_, &capabilities);
@@ -701,7 +644,7 @@ bool VulkanRenderer::CreateSwapchainResources(std::string& error) {
     return CreateDepthResources(error) &&
            CreateRenderPass(error) &&
            CreateGraphicsPipeline(error) &&
-           CreateCubePipeline(error) &&
+           CreateMeshPipeline(error) &&
            CreateFramebuffers(error) &&
            CreateCommandBuffers(error);
 }
@@ -972,40 +915,40 @@ bool VulkanRenderer::CreateGraphicsPipeline(std::string& error) {
     return result == VK_SUCCESS || SetVulkanError(result, "vkCreateGraphicsPipelines", error);
 }
 
-bool VulkanRenderer::CreateCubePipeline(std::string& error) {
+bool VulkanRenderer::CreateMeshPipeline(std::string& error) {
     VkShaderModule vertexModule = VK_NULL_HANDLE;
     VkShaderModule fragmentModule = VK_NULL_HANDLE;
 
     VkShaderModuleCreateInfo shaderInfo{};
     shaderInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    shaderInfo.codeSize = sizeof(Vulkan::Shaders::kCubeVertex);
-    shaderInfo.pCode = Vulkan::Shaders::kCubeVertex;
+    shaderInfo.codeSize = sizeof(Vulkan::Shaders::kMeshVertex);
+    shaderInfo.pCode = Vulkan::Shaders::kMeshVertex;
     VkResult result = vkCreateShaderModule(device_, &shaderInfo, nullptr, &vertexModule);
     if (result != VK_SUCCESS) {
-        return SetVulkanError(result, "vkCreateShaderModule(cube vertex)", error);
+        return SetVulkanError(result, "vkCreateShaderModule(mesh vertex)", error);
     }
 
-    shaderInfo.codeSize = sizeof(Vulkan::Shaders::kCubeFragment);
-    shaderInfo.pCode = Vulkan::Shaders::kCubeFragment;
+    shaderInfo.codeSize = sizeof(Vulkan::Shaders::kMeshFragment);
+    shaderInfo.pCode = Vulkan::Shaders::kMeshFragment;
     result = vkCreateShaderModule(device_, &shaderInfo, nullptr, &fragmentModule);
     if (result != VK_SUCCESS) {
         vkDestroyShaderModule(device_, vertexModule, nullptr);
-        return SetVulkanError(result, "vkCreateShaderModule(cube fragment)", error);
+        return SetVulkanError(result, "vkCreateShaderModule(mesh fragment)", error);
     }
 
     VkPushConstantRange pushConstantRange{};
-    pushConstantRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    pushConstantRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     pushConstantRange.offset = 0;
-    pushConstantRange.size = static_cast<std::uint32_t>(sizeof(EnginePreview::EngineCore::Math::Matrix4));
+    pushConstantRange.size = static_cast<std::uint32_t>(sizeof(MeshPushConstants));
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &pushConstantRange;
-    result = vkCreatePipelineLayout(device_, &layoutInfo, nullptr, &cubePipelineLayout_);
+    result = vkCreatePipelineLayout(device_, &layoutInfo, nullptr, &meshPipelineLayout_);
     if (result != VK_SUCCESS) {
         vkDestroyShaderModule(device_, fragmentModule, nullptr);
         vkDestroyShaderModule(device_, vertexModule, nullptr);
-        return SetVulkanError(result, "vkCreatePipelineLayout(cube)", error);
+        return SetVulkanError(result, "vkCreatePipelineLayout(mesh)", error);
     }
 
     std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages{};
@@ -1020,11 +963,12 @@ bool VulkanRenderer::CreateCubePipeline(std::string& error) {
 
     VkVertexInputBindingDescription vertexBinding{};
     vertexBinding.binding = 0;
-    vertexBinding.stride = sizeof(CubeVertex);
+    vertexBinding.stride = sizeof(Vertex);
     vertexBinding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-    const std::array<VkVertexInputAttributeDescription, 2> vertexAttributes{{
-        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(CubeVertex, position))},
-        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(CubeVertex, color))},
+    const std::array<VkVertexInputAttributeDescription, 3> vertexAttributes{{
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(Vertex, position))},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<std::uint32_t>(offsetof(Vertex, normal))},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, static_cast<std::uint32_t>(offsetof(Vertex, uv))},
     }};
     VkPipelineVertexInputStateCreateInfo vertexInput{};
     vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -1066,6 +1010,14 @@ bool VulkanRenderer::CreateCubePipeline(std::string& error) {
                                           VK_COLOR_COMPONENT_G_BIT |
                                           VK_COLOR_COMPONENT_B_BIT |
                                           VK_COLOR_COMPONENT_A_BIT;
+    colorBlendAttachment.blendEnable = VK_TRUE;
+    colorBlendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    colorBlendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    colorBlendAttachment.colorBlendOp = VK_BLEND_OP_ADD;
+    colorBlendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    colorBlendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    colorBlendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
+
     VkPipelineColorBlendStateCreateInfo colorBlending{};
     colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     colorBlending.attachmentCount = 1;
@@ -1092,15 +1044,15 @@ bool VulkanRenderer::CreateCubePipeline(std::string& error) {
     pipelineInfo.pDepthStencilState = &depthStencil;
     pipelineInfo.pColorBlendState = &colorBlending;
     pipelineInfo.pDynamicState = &dynamicState;
-    pipelineInfo.layout = cubePipelineLayout_;
+    pipelineInfo.layout = meshPipelineLayout_;
     pipelineInfo.renderPass = renderPass_;
     pipelineInfo.subpass = 0;
     pipelineInfo.basePipelineIndex = -1;
 
-    result = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &cubePipeline_);
+    result = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &meshPipeline_);
     vkDestroyShaderModule(device_, fragmentModule, nullptr);
     vkDestroyShaderModule(device_, vertexModule, nullptr);
-    return result == VK_SUCCESS || SetVulkanError(result, "vkCreateGraphicsPipelines(cube)", error);
+    return result == VK_SUCCESS || SetVulkanError(result, "vkCreateGraphicsPipelines(mesh)", error);
 }
 
 bool VulkanRenderer::CreateFramebuffers(std::string& error) {
@@ -1170,6 +1122,186 @@ bool VulkanRenderer::CreateSyncObjects(std::string& error) {
     return result == VK_SUCCESS || SetVulkanError(result, "vkCreateFence", error);
 }
 
+bool VulkanRenderer::EnsureSceneMeshes(
+    const EnginePreview::EngineCore::Scene::Scene& scene,
+    std::string& error) {
+    if (!scene.IsActive()) {
+        return true;
+    }
+    MeshUploadContext context{this, &error, true};
+    scene.Graph().Traverse(&VulkanRenderer::EnsureMeshUploaded, &context);
+    return context.success;
+}
+
+void VulkanRenderer::EnsureMeshUploaded(
+    const EnginePreview::EngineCore::Scene::SceneObject& object,
+    void* context) noexcept {
+    auto* const upload = static_cast<MeshUploadContext*>(context);
+    if (upload == nullptr || upload->renderer == nullptr || upload->error == nullptr ||
+        !upload->success || !object.IsActiveInHierarchy()) {
+        return;
+    }
+    const auto& mesh = object.MeshResource();
+    if (mesh != nullptr && !upload->renderer->UploadMesh(mesh, *upload->error)) {
+        upload->success = false;
+    }
+}
+
+bool VulkanRenderer::UploadMesh(
+    const EnginePreview::EngineCore::Geometry::MeshPtr& mesh,
+    std::string& error) {
+    if (mesh == nullptr || !mesh->IsValid()) {
+        error = "Cannot upload an empty or invalid scene mesh.";
+        return false;
+    }
+    if (gpuMeshes_.find(mesh->Id()) != gpuMeshes_.end()) {
+        return true;
+    }
+    if (device_ == VK_NULL_HANDLE || physicalDevice_ == VK_NULL_HANDLE) {
+        error = "Cannot upload a scene mesh without a live Vulkan device.";
+        return false;
+    }
+    if (mesh->Indices().size() > std::numeric_limits<std::uint32_t>::max()) {
+        error = "Scene mesh index count exceeds Vulkan's 32-bit indexed-draw limit.";
+        return false;
+    }
+
+    const VkDeviceSize vertexBytes =
+        static_cast<VkDeviceSize>(mesh->Vertices().size()) * sizeof(Vertex);
+    const VkDeviceSize indexOffset = (vertexBytes + sizeof(std::uint32_t) - 1u) &
+                                     ~(static_cast<VkDeviceSize>(sizeof(std::uint32_t)) - 1u);
+    const VkDeviceSize indexBytes =
+        static_cast<VkDeviceSize>(mesh->Indices().size()) * sizeof(std::uint32_t);
+    if (indexBytes > std::numeric_limits<VkDeviceSize>::max() - indexOffset) {
+        error = "Scene mesh byte size exceeds Vulkan's addressable buffer range.";
+        return false;
+    }
+
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkBufferCreateInfo bufferInfo{};
+    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufferInfo.size = indexOffset + indexBytes;
+    bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkResult result = vkCreateBuffer(device_, &bufferInfo, nullptr, &buffer);
+    if (result != VK_SUCCESS) {
+        return SetVulkanError(result, "vkCreateBuffer(scene mesh)", error);
+    }
+
+    VkMemoryRequirements requirements{};
+    vkGetBufferMemoryRequirements(device_, buffer, &requirements);
+    std::uint32_t memoryTypeIndex = 0;
+    VkMemoryPropertyFlags memoryProperties = 0;
+    constexpr VkMemoryPropertyFlags preferredProperties =
+        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    if (!FindMemoryType(physicalDevice_, requirements.memoryTypeBits,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, preferredProperties,
+                        memoryTypeIndex, memoryProperties)) {
+        vkDestroyBuffer(device_, buffer, nullptr);
+        error = "Vulkan exposes no host-visible memory for immutable scene meshes.";
+        EP_LOG_ERROR("%s", error.c_str());
+        return false;
+    }
+
+    VkMemoryAllocateInfo allocationInfo{};
+    allocationInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocationInfo.allocationSize = requirements.size;
+    allocationInfo.memoryTypeIndex = memoryTypeIndex;
+    result = vkAllocateMemory(device_, &allocationInfo, nullptr, &memory);
+    if (result != VK_SUCCESS) {
+        vkDestroyBuffer(device_, buffer, nullptr);
+        return SetVulkanError(result, "vkAllocateMemory(scene mesh)", error);
+    }
+    result = vkBindBufferMemory(device_, buffer, memory, 0);
+    if (result != VK_SUCCESS) {
+        vkDestroyBuffer(device_, buffer, nullptr);
+        vkFreeMemory(device_, memory, nullptr);
+        return SetVulkanError(result, "vkBindBufferMemory(scene mesh)", error);
+    }
+
+    void* mapped = nullptr;
+    result = vkMapMemory(device_, memory, 0, requirements.size, 0, &mapped);
+    if (result != VK_SUCCESS) {
+        vkDestroyBuffer(device_, buffer, nullptr);
+        vkFreeMemory(device_, memory, nullptr);
+        return SetVulkanError(result, "vkMapMemory(scene mesh)", error);
+    }
+    std::memcpy(mapped, mesh->Vertices().data(), static_cast<std::size_t>(vertexBytes));
+    auto* const indexData = static_cast<std::uint8_t*>(mapped) + indexOffset;
+    std::memcpy(indexData, mesh->Indices().data(), static_cast<std::size_t>(indexBytes));
+    if ((memoryProperties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
+        VkMappedMemoryRange range{};
+        range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+        range.memory = memory;
+        range.offset = 0;
+        range.size = VK_WHOLE_SIZE;
+        result = vkFlushMappedMemoryRanges(device_, 1, &range);
+    }
+    vkUnmapMemory(device_, memory);
+    if (result != VK_SUCCESS) {
+        vkDestroyBuffer(device_, buffer, nullptr);
+        vkFreeMemory(device_, memory, nullptr);
+        return SetVulkanError(result, "vkFlushMappedMemoryRanges(scene mesh)", error);
+    }
+
+    GpuMesh gpuMesh{};
+    gpuMesh.source = mesh;
+    gpuMesh.buffer = buffer;
+    gpuMesh.memory = memory;
+    gpuMesh.indexOffset = indexOffset;
+    gpuMesh.indexCount = static_cast<std::uint32_t>(mesh->Indices().size());
+    try {
+        const auto [entry, inserted] = gpuMeshes_.emplace(mesh->Id(), std::move(gpuMesh));
+        if (!inserted) {
+            vkDestroyBuffer(device_, buffer, nullptr);
+            vkFreeMemory(device_, memory, nullptr);
+            if (entry->second.source != mesh) {
+                error = "Two distinct scene meshes reported the same resource ID.";
+                return false;
+            }
+        }
+    } catch (...) {
+        vkDestroyBuffer(device_, buffer, nullptr);
+        vkFreeMemory(device_, memory, nullptr);
+        error = "Could not allocate the Vulkan scene-mesh cache entry.";
+        return false;
+    }
+    return true;
+}
+
+void VulkanRenderer::DrawSceneMesh(
+    const EnginePreview::EngineCore::Scene::SceneObject& object,
+    void* context) noexcept {
+    auto* const draw = static_cast<MeshDrawContext*>(context);
+    if (draw == nullptr || draw->gpuMeshes == nullptr ||
+        !object.IsActiveInHierarchy() || object.MeshResource() == nullptr) {
+        return;
+    }
+    const auto& mesh = object.MeshResource();
+    const auto found = draw->gpuMeshes->find(mesh->Id());
+    if (found == draw->gpuMeshes->end()) {
+        return;
+    }
+    const GpuMesh& gpuMesh = found->second;
+    if (draw->lastBoundMesh != mesh->Id()) {
+        const VkDeviceSize vertexOffset = 0;
+        vkCmdBindVertexBuffers(draw->commandBuffer, 0, 1, &gpuMesh.buffer, &vertexOffset);
+        vkCmdBindIndexBuffer(draw->commandBuffer, gpuMesh.buffer, gpuMesh.indexOffset,
+                             VK_INDEX_TYPE_UINT32);
+        draw->lastBoundMesh = mesh->Id();
+    }
+
+    MeshPushConstants constants{};
+    constants.modelViewProjection = draw->viewProjection * object.WorldMatrix();
+    SetNormalMatrix(object.WorldMatrix(), constants);
+    SetMaterialColor(object.GetMaterial(), constants);
+    vkCmdPushConstants(draw->commandBuffer, draw->pipelineLayout,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, static_cast<std::uint32_t>(sizeof(constants)), &constants);
+    vkCmdDrawIndexed(draw->commandBuffer, gpuMesh.indexCount, 1, 0, 0, 0);
+}
+
 bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
                                          std::uint32_t imageIndex,
                                          const EnginePreview::EngineCore::Scene::Scene& scene,
@@ -1228,13 +1360,13 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
     vkCmdDraw(commandBuffer, 3, 1, 0, 0);
 
     if (scene.IsActive() && scene.Graph().ObjectCount() > 0) {
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, cubePipeline_);
-        const VkDeviceSize vertexOffset = 0;
-        vkCmdBindVertexBuffers(commandBuffer, 0, 1, &cubeVertexBuffer_, &vertexOffset);
-        const EnginePreview::EngineCore::Math::Matrix4 viewProjection =
-            scene.ActiveCamera().ViewProjectionMatrix();
-        CubeDrawContext drawContext{commandBuffer, cubePipelineLayout_, &viewProjection};
-        scene.Graph().Traverse(DrawSceneCube, &drawContext);
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipeline_);
+        MeshDrawContext drawContext{};
+        drawContext.commandBuffer = commandBuffer;
+        drawContext.pipelineLayout = meshPipelineLayout_;
+        drawContext.viewProjection = scene.ActiveCamera().ViewProjectionMatrix();
+        drawContext.gpuMeshes = &gpuMeshes_;
+        scene.Graph().Traverse(&VulkanRenderer::DrawSceneMesh, &drawContext);
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline_);
     }
 
@@ -1295,6 +1427,9 @@ FrameResult VulkanRenderer::Draw(const EnginePreview::EngineCore::Scene::Scene& 
     error.clear();
     if (!ready_) {
         error = "Vulkan renderer is not ready.";
+        return FrameResult::Error;
+    }
+    if (!EnsureSceneMeshes(scene, error)) {
         return FrameResult::Error;
     }
 
@@ -1405,15 +1540,19 @@ void VulkanRenderer::DestroySyncObjects() noexcept {
     }
 }
 
-void VulkanRenderer::DestroyCubeMesh() noexcept {
-    if (device_ != VK_NULL_HANDLE && cubeVertexBuffer_ != VK_NULL_HANDLE) {
-        vkDestroyBuffer(device_, cubeVertexBuffer_, nullptr);
+void VulkanRenderer::DestroyMeshCache() noexcept {
+    for (auto& entry : gpuMeshes_) {
+        GpuMesh& mesh = entry.second;
+        if (device_ != VK_NULL_HANDLE && mesh.buffer != VK_NULL_HANDLE) {
+            vkDestroyBuffer(device_, mesh.buffer, nullptr);
+        }
+        if (device_ != VK_NULL_HANDLE && mesh.memory != VK_NULL_HANDLE) {
+            vkFreeMemory(device_, mesh.memory, nullptr);
+        }
+        mesh.buffer = VK_NULL_HANDLE;
+        mesh.memory = VK_NULL_HANDLE;
     }
-    cubeVertexBuffer_ = VK_NULL_HANDLE;
-    if (device_ != VK_NULL_HANDLE && cubeVertexMemory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(device_, cubeVertexMemory_, nullptr);
-    }
-    cubeVertexMemory_ = VK_NULL_HANDLE;
+    gpuMeshes_.clear();
 }
 
 void VulkanRenderer::DestroyDepthResources() noexcept {
@@ -1442,8 +1581,8 @@ void VulkanRenderer::DestroySwapchainResources() noexcept {
         renderPass_ = VK_NULL_HANDLE;
         pipelineLayout_ = VK_NULL_HANDLE;
         graphicsPipeline_ = VK_NULL_HANDLE;
-        cubePipelineLayout_ = VK_NULL_HANDLE;
-        cubePipeline_ = VK_NULL_HANDLE;
+        meshPipelineLayout_ = VK_NULL_HANDLE;
+        meshPipeline_ = VK_NULL_HANDLE;
         DestroyDepthResources();
         return;
     }
@@ -1468,13 +1607,13 @@ void VulkanRenderer::DestroySwapchainResources() noexcept {
         vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
         pipelineLayout_ = VK_NULL_HANDLE;
     }
-    if (cubePipeline_ != VK_NULL_HANDLE) {
-        vkDestroyPipeline(device_, cubePipeline_, nullptr);
-        cubePipeline_ = VK_NULL_HANDLE;
+    if (meshPipeline_ != VK_NULL_HANDLE) {
+        vkDestroyPipeline(device_, meshPipeline_, nullptr);
+        meshPipeline_ = VK_NULL_HANDLE;
     }
-    if (cubePipelineLayout_ != VK_NULL_HANDLE) {
-        vkDestroyPipelineLayout(device_, cubePipelineLayout_, nullptr);
-        cubePipelineLayout_ = VK_NULL_HANDLE;
+    if (meshPipelineLayout_ != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(device_, meshPipelineLayout_, nullptr);
+        meshPipelineLayout_ = VK_NULL_HANDLE;
     }
     if (renderPass_ != VK_NULL_HANDLE) {
         vkDestroyRenderPass(device_, renderPass_, nullptr);
@@ -1505,7 +1644,7 @@ void VulkanRenderer::Shutdown() noexcept {
 
     DestroySyncObjects();
     DestroySwapchainResources();
-    DestroyCubeMesh();
+    DestroyMeshCache();
 
     if (device_ != VK_NULL_HANDLE && commandPool_ != VK_NULL_HANDLE) {
         vkDestroyCommandPool(device_, commandPool_, nullptr);

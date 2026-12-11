@@ -5,14 +5,20 @@
 #include "Engine/Core/Math/Vector2.h"
 #include "Engine/Core/Math/Vector3.h"
 #include "Engine/Core/Transform/Transform.h"
+#include "Engine/Geometry/Material.h"
+#include "Engine/Geometry/Mesh.h"
+#include "Engine/Geometry/PrimitiveGenerator.h"
 #include "Engine/Scene/Camera.h"
+#include "Engine/Scene/CameraTouchController.h"
 #include "Engine/Scene/SceneManager.h"
 #include "Core/Log.h"
 
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <string_view>
 #include <thread>
 
@@ -53,10 +59,161 @@ void CountSceneObjects(const EnginePreview::EngineCore::Scene::SceneObject&,
     }
 }
 
+bool MatrixNearlyEqual(const EnginePreview::EngineCore::Math::Matrix4& left,
+                       const EnginePreview::EngineCore::Math::Matrix4& right,
+                       float epsilon = 1.0e-4f) {
+    for (std::size_t index = 0; index < 16; ++index) {
+        if (!NearlyEqual(left.Data()[index], right.Data()[index], epsilon)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void ValidateGeneratedMesh(const EnginePreview::EngineCore::Geometry::MeshPtr& mesh) {
+    using EnginePreview::EngineCore::Math::Vector3;
+    using EnginePreview::EngineCore::Geometry::Vertex;
+
+    assert(mesh != nullptr && mesh->IsValid());
+    assert(!mesh->Vertices().empty() && !mesh->Indices().empty());
+    assert(mesh->Indices().size() % 3 == 0);
+    assert(mesh->Bounds().valid);
+    for (const Vertex& vertex : mesh->Vertices()) {
+        assert(std::isfinite(vertex.position.x) && std::isfinite(vertex.position.y) &&
+               std::isfinite(vertex.position.z));
+        assert(std::isfinite(vertex.normal.x) && std::isfinite(vertex.normal.y) &&
+               std::isfinite(vertex.normal.z));
+        assert(std::isfinite(vertex.uv.x) && std::isfinite(vertex.uv.y));
+        assert(NearlyEqual(vertex.normal.Length(), 1.0f, 0.002f));
+        assert(vertex.uv.x >= 0.0f && vertex.uv.x <= 1.0f);
+        assert(vertex.uv.y >= 0.0f && vertex.uv.y <= 1.0f);
+    }
+    for (const std::uint32_t index : mesh->Indices()) {
+        assert(index < mesh->Vertices().size());
+    }
+    for (std::size_t index = 0; index < mesh->Indices().size(); index += 3) {
+        const Vertex& first = mesh->Vertices()[mesh->Indices()[index]];
+        const Vertex& second = mesh->Vertices()[mesh->Indices()[index + 1]];
+        const Vertex& third = mesh->Vertices()[mesh->Indices()[index + 2]];
+        const Vector3 faceNormal = (second.position - first.position).Cross(
+            third.position - first.position);
+        if (faceNormal.LengthSquared() <= 1.0e-10f) {
+            continue;
+        }
+        const Vector3 vertexNormal = first.normal + second.normal + third.normal;
+        assert(faceNormal.Dot(vertexNormal) > 0.0f);
+    }
+}
+
+void TestGeometry() {
+    using namespace EnginePreview::EngineCore::Geometry;
+
+    const MeshPtr cube = PrimitiveGenerator::Cube();
+    const MeshPtr sphere = PrimitiveGenerator::Sphere();
+    const MeshPtr plane = PrimitiveGenerator::Plane();
+    const MeshPtr cylinder = PrimitiveGenerator::Cylinder();
+    assert(cube == PrimitiveGenerator::Cube());
+    assert(sphere == PrimitiveGenerator::Sphere());
+    assert(plane == PrimitiveGenerator::Plane());
+    assert(cylinder == PrimitiveGenerator::Cylinder());
+    assert(cube->Id() != sphere->Id() && sphere->Id() != plane->Id());
+    assert(cube->Vertices().size() == 24 && cube->Indices().size() == 36);
+    assert(sphere->Vertices().size() == 425 && sphere->Indices().size() == 2304);
+    assert(plane->Vertices().size() == 4 && plane->Indices().size() == 6);
+    assert(cylinder->Vertices().size() == 102 && cylinder->Indices().size() == 288);
+
+    ValidateGeneratedMesh(cube);
+    ValidateGeneratedMesh(sphere);
+    ValidateGeneratedMesh(plane);
+    ValidateGeneratedMesh(cylinder);
+
+    const auto& cubeBounds = cube->Bounds();
+    assert(NearlyEqual(cubeBounds.minimum.x, -0.5f));
+    assert(NearlyEqual(cubeBounds.minimum.y, -0.5f));
+    assert(NearlyEqual(cubeBounds.minimum.z, -0.5f));
+    assert(NearlyEqual(cubeBounds.maximum.x, 0.5f));
+    assert(NearlyEqual(cubeBounds.maximum.y, 0.5f));
+    assert(NearlyEqual(cubeBounds.maximum.z, 0.5f));
+    for (const MeshPtr& mesh : {sphere, cylinder}) {
+        assert(NearlyEqual(mesh->Bounds().minimum.x, -0.5f));
+        assert(NearlyEqual(mesh->Bounds().minimum.y, -0.5f));
+        assert(NearlyEqual(mesh->Bounds().minimum.z, -0.5f));
+        assert(NearlyEqual(mesh->Bounds().maximum.x, 0.5f));
+        assert(NearlyEqual(mesh->Bounds().maximum.y, 0.5f));
+        assert(NearlyEqual(mesh->Bounds().maximum.z, 0.5f));
+    }
+    assert(NearlyEqual(plane->Bounds().minimum.x, -0.5f));
+    assert(NearlyEqual(plane->Bounds().minimum.y, 0.0f));
+    assert(NearlyEqual(plane->Bounds().minimum.z, -0.5f));
+    assert(NearlyEqual(plane->Bounds().maximum.x, 0.5f));
+    assert(NearlyEqual(plane->Bounds().maximum.y, 0.0f));
+    assert(NearlyEqual(plane->Bounds().maximum.z, 0.5f));
+
+    const MeshPtr customSphere = PrimitiveGenerator::Sphere(8, 4);
+    const MeshPtr customCylinder = PrimitiveGenerator::Cylinder(8);
+    assert(customSphere->Vertices().size() == 45 && customSphere->Indices().size() == 192);
+    assert(customCylinder->Indices().size() == 96);
+    ValidateGeneratedMesh(customSphere);
+    ValidateGeneratedMesh(customCylinder);
+
+    bool rejectedInvalidIndex = false;
+    try {
+        Mesh invalid({{{0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}},
+                      {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f}},
+                      {{0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f}}},
+                     {0, 1, 3});
+    } catch (const std::invalid_argument&) {
+        rejectedInvalidIndex = true;
+    }
+    assert(rejectedInvalidIndex);
+}
+
+void TestTouchCameraController() {
+    using EnginePreview::EngineCore::Math::Matrix4;
+    using EnginePreview::EngineCore::Scene::Camera;
+    using EnginePreview::EngineCore::Scene::CameraTouchController;
+
+    Camera camera;
+    CameraTouchController controller;
+    const Matrix4 initialView = camera.ViewMatrix();
+    controller.PointerMove(camera, -1, {50.0f, 50.0f});
+    assert(MatrixNearlyEqual(initialView, camera.ViewMatrix()));
+    controller.PointerDown(4, {100.0f, 100.0f});
+    assert(controller.IsActive() && !controller.IsPinching());
+    controller.PointerMove(camera, 4, {150.0f, 120.0f});
+    assert(!MatrixNearlyEqual(initialView, camera.ViewMatrix()));
+
+    controller.PointerDown(9, {250.0f, 120.0f});
+    assert(controller.IsPinching());
+    const float initialDistance = camera.OrbitDistance();
+    controller.PointerMove(camera, 9, {310.0f, 120.0f});
+    assert(camera.OrbitDistance() < initialDistance);
+    const float afterPinch = camera.OrbitDistance();
+    controller.PointerMove(camera, 4, {130.0f, 120.0f});
+    assert(camera.OrbitDistance() < afterPinch);
+
+    controller.PointerUp(4);
+    assert(controller.IsActive() && !controller.IsPinching());
+    assert(controller.PrimaryPointerId() == 9);
+    const Matrix4 beforeOneFingerDrag = camera.ViewMatrix();
+    controller.PointerMove(camera, 9, {320.0f, 160.0f});
+    assert(!MatrixNearlyEqual(beforeOneFingerDrag, camera.ViewMatrix()));
+    controller.PointerUp(9);
+    assert(!controller.IsActive());
+
+    camera.Zoom(-100.0f);
+    assert(NearlyEqual(camera.OrbitDistance(), 0.25f));
+    camera.Zoom(500.0f);
+    assert(NearlyEqual(camera.OrbitDistance(), 100.0f));
+}
+
 }  // namespace
 
 int main() {
     using namespace EnginePreview::EngineCore;
+
+    TestGeometry();
+    TestTouchCameraController();
 
     const Math::Vector2 point2{3.0f, 4.0f};
     assert(NearlyEqual(point2.Length(), 5.0f));
@@ -94,7 +251,13 @@ int main() {
     root->GetTransform().SetScale({2.0f, 2.0f, 2.0f});
     child->GetTransform().SetPosition({0.0f, 1.0f, 0.0f});
     grandchild->GetTransform().SetPosition({0.0f, 0.0f, 3.0f});
-    child->SetPrimitive(Scene::ScenePrimitive::Cube);
+    const auto sharedCubeMesh = Geometry::PrimitiveGenerator::Cube();
+    child->SetMesh(sharedCubeMesh);
+    grandchild->SetMesh(sharedCubeMesh);
+    child->SetMaterial(Geometry::Material({0.85f, 0.3f, 0.2f}, 0.75f));
+    assert(child->MeshResource() == grandchild->MeshResource());
+    assert(NearlyEqual(child->GetMaterial().baseColor.x, 0.85f));
+    assert(NearlyEqual(child->GetMaterial().opacity, 0.75f));
     graph.UpdateWorldTransforms();
     const Math::Vector3 childWorld = child->WorldMatrix().TransformPoint({});
     const Math::Vector3 grandchildWorld = grandchild->WorldMatrix().TransformPoint({});
