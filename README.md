@@ -1,4 +1,12 @@
-# Frontline Command
+# RM
+
+**RM محرك العاب** — محرك C++20/Vulkan قابل للتوسع وتطبيقاته داخل المستودع تجارب منفصلة وليست جزءاً من النواة.
+
+المشروع الرئيسي هو تطوير المحرك وواجهاته وأنظمته العامة، وليست تطوير تجربة واحدة متصلة بباقي الأقسام. أي تطبيق أو لعبة أو عرض تجريبي يوضع في قسم مستقل عن النواة، ويستخدم واجهات المحرك دون جعله مملوكاً لتلك التجربة أو معرفة تفاصيلها.
+
+## مكان التطبيق الحالي
+
+تطبيق **Frontline Command** الموجود حالياً هو تطبيق تجريبي وإثبات قدرات المحرك، وليست مرجعاً للبنية العامة للمحرك. عند إضافة تجارب مستقبلية، ضعها تحت `samples/<sample-name>/` مع الحفاظ على مسار النواة مشتركاً وتجنب استيراد شيفرة التجربة داخل نواة المحرك.
 
 **Frontline Command** is a complete first-release native Android real-time tactics game built on the existing custom **C++20 / Vulkan Engine Preview** codebase. There is no Unity, Unreal, Java rendering layer, TypeScript gameplay runtime, or runtime third-party dependency.
 
