@@ -9,7 +9,7 @@
 |---|---|---|
 | اختبارات مضيف `main` | ناجحة | تشغيل محلي على أرشيف `06d1fc58810d33e223655623f6640ef21a1e97ac` |
 | بناء APK لـ`main` | ناجح في CI | Actions run `48888356422` |
-| بناء APK لطلب الدمج الحالي | ناجح بعد إصلاح JNI ودُمج PR #10 | Actions run `48893603380`، artifact `frontline-command-release-apk-43` |
+| بناء APK لطلب الدمج الحالي | ناجح بعد إصلاح JNI ودُمج PR #10 | `main` run `48894313146`، artifact `frontline-command-release-apk-47` |
 | Artifact | موجود وغير منتهي | `frontline-command-debug-apk-32` |
 | التشغيل على Note 20 Ultra | غير متحقق | لا سجل ولا صور من الجهاز |
 | أداء Adreno/Mali | غير متحقق | لا قياسات `docs/perf/` للجهاز |
