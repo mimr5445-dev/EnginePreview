@@ -96,7 +96,23 @@ jobs:
             'ndk;27.2.12479018'
 
       - name: Assemble optimized release APK
-        run: ./gradlew --no-daemon --stacktrace --warning-mode all assembleRelease
+        id: assemble
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace --warning-mode all assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
+
+      - name: Surface native and Gradle errors
+        if: failure() && steps.assemble.outcome == 'failure'
+        shell: bash
+        run: |
+          grep -E 'error:|FAILED|CMake Error|ninja: build stopped|What went wrong' "$RUNNER_TEMP/gradle-build.log" | tail -30 | while IFS= read -r line; do
+            escaped=${line//$'\r'/}
+            escaped=${escaped//'%'/'%25'}
+            escaped=${escaped//$'\n'/'%0A'}
+            echo "::error title=Android build::$escaped"
+          done
+          exit 0
 
       - name: Upload release APK
         uses: actions/upload-artifact@v4
