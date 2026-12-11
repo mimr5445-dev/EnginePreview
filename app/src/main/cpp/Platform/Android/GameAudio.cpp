@@ -57,7 +57,7 @@ JNIEnv* AttachEnv(JavaVM* vm, bool& attachedHere) noexcept {
     if (getResult == JNI_OK && env != nullptr) {
         return env;
     }
-    if (vm->AttachCurrentThread(reinterpret_cast<void**>(&env), nullptr) != JNI_OK) {
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
         return nullptr;
     }
     attachedHere = true;
