@@ -48,7 +48,7 @@
 | Sky/day-night/weather/water rendering | لا أنظمة sky/sun/moon/weather؛ `Fog` preset جسيمات و`TerrainType::Water` وmaterial water في اللعبة | 0 للأنظمة المطلوبة | لا دورة نهار/ليل، سحب/ضباب مشهد، طقس، أمواج أو انعكاسات | T-020–T-023 | P2؛ جهاز وأداء |
 | glTF import | لا مجلد/loader/glTF في الشيفرة | 0 | لا meshes/materials/animations خارجية | T-030، D-004 | P2؛ قرار ثم جهاز |
 | Release/update pipeline | workflow يبني release APK ويرفع artifact | 1 للبناء | لا signing ثابت معتمد، `versionCode` release policy، أو Obtainium | T-004/T-005، D-002 | P0؛ موافقة ثم جهاز |
-| Identity | `EnginePreview` / `RM` / `Frontline Command` و`com.frontlinecommand.game` | 1 | اسم ومعرّف غير موحدين؛ لا يجوز التخمين | T-003/T-010، D-001 | P0؛ قرار مالك |
+| Identity | الاسم المعروض RM، `librm.so`، namespace `dev.mimr5445.rm`، وartifact ‏`rm-release-apk-*`؛ يبنى في CI | 2 للبناء | `applicationId` المثبت ما زال `com.frontlinecommand.game` عمداً لأن D-002 لم يُحسم؛ لا دليل على ظهور الاسم على جهاز | M-07؛ T-004/D-002 | P0؛ قرار مالك للجهاز/الإصدار |
 | Tests and CI | host test واحد شامل + Android release build | 2 للمنطق وCI_BUILT للبناء | لا ASan/UBSan في CI، لا Vulkan validation على جهاز، لا performance regression budgets | T-000/T-011 | P0؛ مضيف/جهاز |
 
 ## ترتيب المعالجة المعتمد

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22.1)
 project(RM LANGUAGES C CXX)
 
 if(NOT ANDROID)
-    message(FATAL_ERROR "Engine Preview's native target must be configured with the Android NDK toolchain.")
+    message(FATAL_ERROR "RM's native target must be configured with the Android NDK toolchain.")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
@@ -161,4 +161,4 @@ target_link_libraries(engine_preview PRIVATE
     "${VULKAN_LIBRARY}"
 )
 
-set_target_properties(engine_preview PROPERTIES OUTPUT_NAME "frontline_command")
+set_target_properties(engine_preview PROPERTIES OUTPUT_NAME "rm")

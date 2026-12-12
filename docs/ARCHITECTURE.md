@@ -262,6 +262,8 @@ RM/
   متن SPIR-V.
 - **M-06:** فحص الطبقات `tools/check_layers.py` مُفعّل في CI.
 - **M-07:** تحديث الهوية إلى RM في Manifest وCMake وGradle وCI.
+  الاسم المعروض والمكتبة والـartifact أصبحت RM؛ بقي `applicationId` على
+  قيمته المثبتة عمداً إلى أن يُحسم D-002.
 
 مهام M-01 إلى M-07 تُسجَّل في `PROGRESS.md` تحت المرحلة 0، وتسبق T-011.
 

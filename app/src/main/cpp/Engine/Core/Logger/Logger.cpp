@@ -48,7 +48,7 @@ void Logger::Write(LogLevel level, std::string_view message) const noexcept {
     const std::size_t messageLength = std::min(
         message.size(), static_cast<std::size_t>(std::numeric_limits<int>::max()));
     const char* text = message.data() == nullptr ? "" : message.data();
-    std::fprintf(stderr, "[EnginePreview][%s] %.*s\n", LevelName(level),
+    std::fprintf(stderr, "[RM][%s] %.*s\n", LevelName(level),
                  static_cast<int>(messageLength), text);
 }
 
