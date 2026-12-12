@@ -1,4 +1,4 @@
-#include "Platform/Android/WarGame.h"
+#include "WarGame.h"
 
 #include "Engine/Core/Math/Quaternion.h"
 #include "Engine/Geometry/PrimitiveGenerator.h"

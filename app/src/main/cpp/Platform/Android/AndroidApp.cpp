@@ -19,7 +19,7 @@
 #include "Graphics/Vulkan/VulkanRenderer.h"
 #include "Platform/Android/FallbackScreen.h"
 #include "Platform/Android/GameAudio.h"
-#include "Platform/Android/WarGame.h"
+#include "samples/frontline_command/android/WarGame.h"
 
 #include <android/input.h>
 #include <android/keycodes.h>

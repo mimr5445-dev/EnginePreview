@@ -48,3 +48,6 @@
 - L-0044 | 2026-12-12T01:30:19Z | M-01 | arena-session-f02587e1 | claim | M-01 | استلام
 - L-0045 | 2026-12-12T01:30:19Z | M-01 | arena-session-f02587e1 | start | M-01 | بدء التنفيذ
 - L-0046 | 2026-12-12T01:33:27Z | M-01 | arena-session-f02587e1 | complete | M-01 | اكتملت، وفُتحت: M-02
+- L-0047 | 2026-12-12T01:36:12Z | M-02 | arena-session-f02587e1 | claim | M-02 | استلام
+- L-0048 | 2026-12-12T01:36:12Z | M-02 | arena-session-f02587e1 | start | M-02 | بدء التنفيذ
+- L-0049 | 2026-12-12T01:39:25Z | M-02 | arena-session-f02587e1 | complete | M-02 | اكتملت، وفُتحت: M-03, M-06
