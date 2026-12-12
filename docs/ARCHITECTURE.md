@@ -252,7 +252,10 @@ RM/
 - **M-01:** نقل `Engine/Game/TacticsGame.*` إلى `samples/frontline_command/`. الاختبارات الحالية تبقى ناجحة.
 - **M-02:** نقل `Platform/Android/WarGame.*` إلى `samples/frontline_command/android/`.
 - **M-03:** تقسيم `AndroidApp.cpp` (2286 سطراً) إلى `platform/android/native/` بوحدات لا تتجاوز 800 سطر.
-- **M-04:** تقسيم `VulkanRenderer.cpp` (3910 أسطر) إلى `engine/render/vulkan/` (Swapchain، Pipelines، Resources، Frame).
+- **M-04:** تقسيم `VulkanRenderer.cpp` (نحو 4000 سطر) إلى
+  `app/src/main/cpp/Engine/Render/Vulkan/` (Renderer، Frame، Swapchain،
+  Pipelines، Resources، ParticleResources، Internal) بحيث لا يتجاوز أي
+  ملف تنفيذي 900 سطر.
 - **M-05:** ترجمة الـShaders في البناء عبر `tools/` بدل SPIR-V المضمّن يدوياً، مع فحص CI يكشف الانحراف.
 - **M-06:** فحص الطبقات `tools/check_layers.py` مُفعّل في CI.
 - **M-07:** تحديث الهوية إلى RM في Manifest وCMake وGradle وCI.

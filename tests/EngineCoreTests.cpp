@@ -25,7 +25,7 @@
 #include "Engine/VFX/ParticleTexture.h"
 #include "Engine/VFX/VfxManager.h"
 #include "Core/Log.h"
-#include "Graphics/Vulkan/OverlayLayout.h"
+#include "Engine/Render/Vulkan/OverlayLayout.h"
 #include "Platform/Android/native/AndroidDiagnostics.h"
 
 #include <algorithm>

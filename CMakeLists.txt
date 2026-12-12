@@ -62,7 +62,12 @@ add_library(engine_preview SHARED
     "${CPP_ROOT}/Platform/Android/FallbackScreen.cpp"
     "${CPP_ROOT}/Platform/Android/GameAudio.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/samples/frontline_command/android/WarGame.cpp"
-    "${CPP_ROOT}/Graphics/Vulkan/VulkanRenderer.cpp"
+    "${CPP_ROOT}/Engine/Render/Vulkan/VulkanRenderer.cpp"
+    "${CPP_ROOT}/Engine/Render/Vulkan/VulkanFrame.cpp"
+    "${CPP_ROOT}/Engine/Render/Vulkan/VulkanParticleResources.cpp"
+    "${CPP_ROOT}/Engine/Render/Vulkan/VulkanPipelines.cpp"
+    "${CPP_ROOT}/Engine/Render/Vulkan/VulkanResources.cpp"
+    "${CPP_ROOT}/Engine/Render/Vulkan/VulkanSwapchain.cpp"
 )
 
 target_include_directories(engine_preview PRIVATE

@@ -4,7 +4,7 @@ Treat `RM` as the game engine repository; Android applications and demonstration
 
 - Keep platform-independent engine code under `app/src/main/cpp/Engine/`.
 - Keep Android NativeActivity integration under `app/src/main/cpp/Platform/Android/`.
-- Keep renderer-specific code under `app/src/main/cpp/Graphics/Vulkan/`.
+- Keep renderer-specific code under `app/src/main/cpp/Engine/Render/Vulkan/`.
 - Place new standalone apps or demos in a dedicated `samples/<sample-name>/` area.
 - Prefer narrow interfaces and dependency injection; do not add sample-specific knowledge to engine classes.
 - Avoid circular dependencies and third-party runtime dependencies unless isolated behind an engine interface.

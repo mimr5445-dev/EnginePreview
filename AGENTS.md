@@ -24,7 +24,7 @@
 
 - اجعل الشيفرة العامة القابلة لإعادة الاستخدام داخل `app/src/main/cpp/Engine/`.
 - اجعل الشيفرة الخاصة بمنصة Android داخل `app/src/main/cpp/Platform/Android/`.
-- اجعل واجهة Vulkan والـGLSL داخل `app/src/main/cpp/Graphics/Vulkan/`.
+- اجعل واجهة Vulkan والـGLSL داخل `app/src/main/cpp/Engine/Render/Vulkan/`.
 - اجعل تطبيقات الأمثلة والتجارب داخل مجلد واحد مستقل مثل `samples/`، مثلاً `samples/frontline-command/`.
 - اجعل الاختبارات العامة داخل `tests/`.
 - لا تنقل تطبيقاً إلى داخل نواة المحرك ولا تجعل نواة المحرك تستورد شيفرة منصة أو تطبيق تجريبي.

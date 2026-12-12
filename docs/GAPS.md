@@ -27,7 +27,7 @@
 | Planet Surface والإحداثيات | `PlanetSurface.*`؛ `TestPlanetGeometryAndCoordinates` | 2 | مجسم كروي procedural؛ ليس كوكباً واسعاً أو بيانات ارتفاع حقيقية | T-029 | P2؛ جهاز وأداء ومصدر بيانات |
 | Terrain وLOD محلي | `Terrain.*`؛ `TestTerrainHeightmapsAndLod` يختبر 3 مستويات والالتحام | 2 | لا streaming فعلي للبلاطات ولا تحميل/تحرير حسب الكاميرا؛ لا بيانات حقيقية | T-015/T-029 | P1؛ جهاز وقياس ذاكرة |
 | PBR وSceneLighting على CPU | `Pbr.*`، `SceneLighting.*`؛ `TestPbrLightingAndResources` | 2 | مرجع CPU محدود؛ لا فحص بصري لمطابقة shader مع المرجع | T-018/T-019 | P1؛ جهاز |
-| Vulkan Renderer وSwapchain والموارد | `VulkanRenderer.cpp` ‏3965 سطراً؛ يبنى في CI | 1 | غير قابل للاختبار على المضيف؛ لا جهاز؛ ملف يتجاوز حد T-008 البالغ 900 سطر | T-008/T-001 | P0؛ جهاز |
+| Vulkan Renderer وSwapchain والموارد | `Engine/Render/Vulkan/` مقسم إلى ستة ملفات تنفيذية، أكبرها `VulkanParticleResources.cpp` ‏817 سطراً؛ يبنى في CI | 1 | لا اختبار تنفيذي على المضيف ولا جهاز؛ التقسيم M-04 يعالج الحجم فقط ولا يرفع مستوى التحقق | T-001 | P0؛ جهاز |
 | Render scene/frustum culling | `scene.Graph().Traverse` يرسم الكائنات النشطة؛ لا Frustum في الشيفرة؛ `VK_CULL_MODE_NONE` | 1 | لا استبعاد خارج منظور الكاميرا ولا عدّ Draw Calls ولا back-face culling | T-012 | P0؛ جهاز وقياس قبل/بعد |
 | General instancing / batching | الجسيمات تستخدم instanced/indirect draws؛ المجسمات العامة `vkCmdDrawIndexed` لكل كائن | 1 | لا instancing للوحدات/الأشجار/المباني ولا batching عام | T-013 | P1؛ جهاز وقياس Draw Calls |
 | Shadow map | خريطة directional واحدة 512 مع PCF | 1 | لا Cascaded Shadow Maps ولا تغطية قريبة/بعيدة متحقق منها | T-017 | P2؛ جهاز وقياس GPU |

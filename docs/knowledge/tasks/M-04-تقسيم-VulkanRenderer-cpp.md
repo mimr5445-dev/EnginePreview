@@ -1,7 +1,7 @@
 ---
 id: M-04
 title: تقسيم VulkanRenderer.cpp
-status: claimed
+status: done
 phase: 0
 priority: 3
 depends_on: []
@@ -14,6 +14,8 @@ result: docs/knowledge/results/M-04.md
 tags: [migration, rendering]
 created: 2026-12-12
 author: claude-owner-session
+done_at: 2026-12-12T02:27:21Z
+dev_version: 0.1.0+M-04.309ee90
 ---
 
 ## الهدف

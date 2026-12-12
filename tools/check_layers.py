@@ -31,7 +31,7 @@ TRANSITIONAL_ALLOWANCES = {
         "Platform/Android/GameAudio.h",
     ),
     (
-        "app/src/main/cpp/Graphics/Vulkan/VulkanRenderer.h",
+        "app/src/main/cpp/Engine/Render/Vulkan/VulkanRenderer.h",
         "android/native_window.h",
     ),
     (
@@ -88,10 +88,10 @@ def _layer_for_relative(relative: str) -> str:
     relative = relative.replace("\\", "/")
     if relative == "app/src/main/cpp/main.cpp":
         return "composition"
+    if relative.startswith("app/src/main/cpp/Engine/Render/Vulkan/"):
+        return "render"
     if relative.startswith("app/src/main/cpp/Engine/") or relative.startswith("app/src/main/cpp/Core/"):
         return "engine"
-    if relative.startswith("app/src/main/cpp/Graphics/"):
-        return "render"
     if relative.startswith("app/src/main/cpp/Platform/"):
         return "platform"
     if relative.startswith("app/src/main/cpp/"):
@@ -110,10 +110,10 @@ def _layer_for_include(include: str, source: Path, root: Path) -> str:
         return "android-api"
     if normalized.startswith("vulkan/"):
         return "vulkan-api"
+    if normalized.startswith("Engine/Render/Vulkan/"):
+        return "render"
     if normalized.startswith("Engine/") or normalized.startswith("Core/"):
         return "engine"
-    if normalized.startswith("Graphics/"):
-        return "render"
     if normalized.startswith("Platform/"):
         return "platform"
     if normalized.startswith("samples/"):
