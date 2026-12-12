@@ -7,7 +7,7 @@
 | M-03 | تقسيم AndroidApp.cpp | done | 2 | M-02 | arena-session-f02587e1 | docs/knowledge/results/M-03.md |
 | M-04 | تقسيم VulkanRenderer.cpp | todo | 3 | - | - | docs/knowledge/results/M-04.md |
 | M-05 | ترجمة الشيدرات داخل البناء | todo | 3 | - | - | docs/knowledge/results/M-05.md |
-| M-06 | فحص الطبقات في CI | todo | 2 | M-01, M-02 | - | docs/knowledge/results/M-06.md |
+| M-06 | فحص الطبقات في CI | claimed | 2 | M-01, M-02 | arena-session-f02587e1 | docs/knowledge/results/M-06.md |
 | M-07 | توحيد الهوية RM في الشيفرة | todo | 3 | T-003 | - | docs/knowledge/results/M-07.md |
 | T-000 | خط البناء والاختبارات | done | 1 | - | arena-ai-coding-agent | docs/knowledge/results/T-000.md |
 | T-001 | التحقق على الجهاز | blocked | 1 | - | - | docs/knowledge/results/T-001.md |
