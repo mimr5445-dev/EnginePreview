@@ -1,6 +1,6 @@
 # لوحة التقدم
 
-آخر تحديث: 2026-12-12 | المرحلة الحالية: 0/9 | المهمة الحالية: T-032 — `IN_PROGRESS`
+آخر تحديث: 2026-12-12 | المرحلة الحالية: 0/9 | المهمة الحالية: M-01 — `BLOCKED: D-003`
 
 > المرجع الحالي هو `docs/ARCHITECTURE.md` وذاكرة `docs/knowledge/`. يبقى
 > `docs/AGENT_CONSTITUTION.md` سجلاً تاريخياً للخريطة القديمة. لا تُرفع مهمة إلى
@@ -34,8 +34,8 @@ T-032؛ تركيب نظام المعرفة لا يغيّر بنية الشيفر
 
 | المهمة | الاسم | الحالة | المستوى المطلوب | المستوى المحقق | التقرير |
 |---|---|---|---|---|---|
-| M-01 | نقل `TacticsGame` إلى `samples/frontline_command/` | TODO | L2, L3 | — | — |
-| M-02 | نقل `WarGame` إلى `samples/frontline_command/android/` | TODO | L2, L3 | — | — |
+| M-01 | نقل `TacticsGame` إلى `samples/frontline_command/` | BLOCKED: D-003 | L2, L3 | — | — |
+| M-02 | نقل `WarGame` إلى `samples/frontline_command/android/` | BLOCKED: D-003 | L2, L3 | — | — |
 | M-03 | تقسيم `AndroidApp.cpp` إلى `platform/android/native/` | TODO | L4 | — | — |
 | M-04 | تقسيم `VulkanRenderer.cpp` إلى `engine/render/vulkan/` | TODO | L4 | — | — |
 | M-05 | ترجمة الـShaders داخل البناء وفحص انحراف SPIR-V | TODO | L4 | — | — |
@@ -82,9 +82,9 @@ T-007، وM-04 محل T-008، وM-05 محل T-009، وM-07 محل T-010. لا ت
 | 8 | T-029 | كوكب واسع مع تضاريس حقيقية | TODO | PERF_VERIFIED | — | — |
 | 8 | T-030 | مستورد glTF | BLOCKED: D-007 | DEVICE_VERIFIED | — | — |
 | 8 | T-031 | مركبات بفيزياء وتصادم | TODO | DEVICE_VERIFIED | — | — |
-| 9 | T-032 | تركيب منظومة المعرفة من `files.zip` | IN_PROGRESS | DONE | — | — |
+| 9 | T-032 | تركيب منظومة المعرفة من `files.zip` | DONE | DONE | L2, L3 | reports/T-032.md |
 
-**ملخص:** مكتمل 2 من 33 (6%) | مهام الترحيل: 0/7 | محجوب: 6 | قيد التنفيذ: 1 (T-032)
+**ملخص:** مكتمل 3 من 33 (9%) | مهام الترحيل: 0/7 | محجوب قديم: 6 + ترحيل: 3 | قيد التنفيذ: 0
 
 ## القرارات في المعمارية الحالية
 
