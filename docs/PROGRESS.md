@@ -3,7 +3,7 @@
 | المهمة | الاسم | الحالة | الأولوية | يعتمد على | المستلم | النتيجة |
 |---|---|---|---|---|---|---|
 | M-01 | نقل منطق اللعبة إلى samples | done | 2 | - | arena-session-f02587e1 | docs/knowledge/results/M-01.md |
-| M-02 | نقل WarGame إلى samples/android | in_progress | 2 | M-01 | arena-session-f02587e1 | docs/knowledge/results/M-02.md |
+| M-02 | نقل WarGame إلى samples/android | done | 2 | M-01 | arena-session-f02587e1 | docs/knowledge/results/M-02.md |
 | M-03 | تقسيم AndroidApp.cpp | todo | 2 | M-02 | - | docs/knowledge/results/M-03.md |
 | M-04 | تقسيم VulkanRenderer.cpp | todo | 3 | - | - | docs/knowledge/results/M-04.md |
 | M-05 | ترجمة الشيدرات داخل البناء | todo | 3 | - | - | docs/knowledge/results/M-05.md |

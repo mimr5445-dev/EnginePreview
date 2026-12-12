@@ -1,7 +1,7 @@
 ---
 id: M-02
 title: نقل WarGame إلى samples/android
-status: in_progress
+status: done
 phase: 0
 priority: 2
 depends_on: [M-01]
@@ -14,6 +14,7 @@ result: docs/knowledge/results/M-02.md
 tags: [migration, samples]
 created: 2026-12-12
 author: claude-owner-session
+done_at: 2026-12-12T01:39:25Z
 ---
 
 ## الهدف
