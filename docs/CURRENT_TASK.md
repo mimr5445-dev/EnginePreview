@@ -6,12 +6,12 @@
 
 | الحقل | القيمة |
 |---|---|
-| المهمة | `T-033` — استبدال المنظومة بالإصدار المحدّث من `files (1).zip` |
-| الحالة | `DONE` |
+| المهمة | `M-01` — نقل منطق اللعبة إلى samples |
+| الحالة | `IN_PROGRESS` |
 | المُستلِم | `arena-session-f02587e1` |
 | الفرع | `arena/f02587e1-enginepreview` |
-| الاستلام | `docs/knowledge/tasks/T-033-استبدال-المنظومة-بالإصدار-المحدّث-من-files-1-zip.md` |
-| النتيجة | `docs/knowledge/results/T-033.md` |
+| الاستلام | `docs/knowledge/tasks/M-01-نقل-منطق-اللعبة-إلى-samples.md` |
+| النتيجة | `docs/knowledge/results/M-01.md` |
 | لوحة المهام | `docs/PROGRESS.md` |
-| الإجراء التالي | اختيار مهمة جديدة عبر `python3 tools/kb.py task next --agent <معرّفك> --claim` |
-| التسليم | استخدم `python3 tools/kb.py task release T-033 --agent <معرّفك> --note "..."` |
+| الإجراء التالي | فتح PR وتشغيل فحص المعرفة وبناء Android |
+| التسليم | استخدم `python3 tools/kb.py task release M-01 --agent <معرّفك> --note "..."` |

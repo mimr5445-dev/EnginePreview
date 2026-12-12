@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Engine/Core/Engine.h"
-#include "Engine/Game/TacticsGame.h"
+#include "samples/frontline_command/TacticsGame.h"
 #include "Engine/VFX/VfxManager.h"
 #include "Engine/Vehicle/Vehicle.h"
 #include "Platform/Android/GameAudio.h"

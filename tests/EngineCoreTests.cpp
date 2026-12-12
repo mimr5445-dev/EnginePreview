@@ -13,7 +13,7 @@
 #include "Engine/Lighting/Pbr.h"
 #include "Engine/Lighting/SceneLighting.h"
 #include "Engine/Geometry/PrimitiveGenerator.h"
-#include "Engine/Game/TacticsGame.h"
+#include "samples/frontline_command/TacticsGame.h"
 #include "Platform/Android/WarGame.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/CameraTouchController.h"

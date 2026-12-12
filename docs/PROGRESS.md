@@ -2,7 +2,7 @@
 
 | المهمة | الاسم | الحالة | الأولوية | يعتمد على | المستلم | النتيجة |
 |---|---|---|---|---|---|---|
-| M-01 | نقل منطق اللعبة إلى samples | todo | 2 | - | - | docs/knowledge/results/M-01.md |
+| M-01 | نقل منطق اللعبة إلى samples | in_progress | 2 | - | arena-session-f02587e1 | docs/knowledge/results/M-01.md |
 | M-02 | نقل WarGame إلى samples/android | todo | 2 | M-01 | - | docs/knowledge/results/M-02.md |
 | M-03 | تقسيم AndroidApp.cpp | todo | 2 | M-02 | - | docs/knowledge/results/M-03.md |
 | M-04 | تقسيم VulkanRenderer.cpp | todo | 3 | - | - | docs/knowledge/results/M-04.md |
