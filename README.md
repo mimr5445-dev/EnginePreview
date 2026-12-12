@@ -2,17 +2,38 @@
 
 **RM محرك العاب** — محرك C++20/Vulkan قابل للتوسع وتطبيقاته داخل المستودع تجارب منفصلة وليست جزءاً من النواة.
 
+## نظام المستودع والذاكرة
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): المعمارية وقواعد الطبقات
+  والإصدارات وسلم التحقق وخارطة الترحيل M-01–M-07.
+- [`docs/knowledge/README.md`](docs/knowledge/README.md): الذاكرة الحية
+  للقرارات والفشل والملاحظات والأفكار والمهارات.
+- [`docs/CURRENT_TASK.md`](docs/CURRENT_TASK.md): استلام المهمة الحي بين
+  الوكلاء، و[`docs/PROGRESS.md`](docs/PROGRESS.md): لوحة التقدم.
+
+قبل العمل:
+
+```sh
+python3 tools/kb.py onboard
+```
+
+وبعد العمل، مع كتابة قسم `## الدروس` في تقرير المهمة:
+
+```sh
+python3 tools/kb.py check
+```
+
 المشروع الرئيسي هو تطوير المحرك وواجهاته وأنظمته العامة، وليست تطوير تجربة واحدة متصلة بباقي الأقسام. أي تطبيق أو لعبة أو عرض تجريبي يوضع في قسم مستقل عن النواة، ويستخدم واجهات المحرك دون جعله مملوكاً لتلك التجربة أو معرفة تفاصيلها.
 
 ## مكان التطبيق الحالي
 
 تطبيق **Frontline Command** الموجود حالياً هو تطبيق تجريبي وإثبات قدرات المحرك، وليست مرجعاً للبنية العامة للمحرك. عند إضافة تجارب مستقبلية، ضعها تحت `samples/<sample-name>/` مع الحفاظ على مسار النواة مشتركاً وتجنب استيراد شيفرة التجربة داخل نواة المحرك.
 
-**Frontline Command** is a complete first-release native Android real-time tactics game built on the existing custom **C++20 / Vulkan Engine Preview** codebase. There is no Unity, Unreal, Java rendering layer, TypeScript gameplay runtime, or runtime third-party dependency.
+**Frontline Command** is the current native Android sample built on the custom **C++20 / Vulkan RM** codebase. It is a sample and proof of engine capabilities, not an accepted complete-game deliverable and not the architectural reference for the engine. There is no Unity, Unreal, Java rendering layer, TypeScript gameplay runtime, or runtime third-party dependency.
 
 The uploaded `rok-main.zip` reference inspired the military-scenario concept: a geographic battlefield, blue/red forces, land/air/naval units, movement and attack orders, scenario scripting concepts, artillery/missile strikes, and scenario objectives. This repository is **not a port** of the reference web application or its engine. Gameplay, presentation, input, progression, and tests are implemented from scratch in C++20 using our existing scene, vehicle, geometry, lighting, VFX, and Vulkan systems. The five engine preview scenes and vehicle/VFX test systems remain in the codebase.
 
-## Playable first release
+## Current sample build (not final-game acceptance)
 
 The APK launches directly into the game, not into an engine preview. Release 3.0 includes a six-mission campaign, an all-map skirmish mode, three difficulty levels, mission briefings, guided first-mission controls, persistent unlocks/settings/best scores, star ratings, sound effects, and a complete victory/defeat/retry loop.
 
