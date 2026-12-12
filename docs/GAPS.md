@@ -37,7 +37,7 @@
 | VFX GPU compute | `particle.comp` ومسارات GPU في `VfxManager`/`VulkanRenderer`؛ بيانات GPU-facing مختبرة | 1 | لا تنفيذ compute فعلي مثبت على Vulkan أو مقارنة CPU/GPU | T-001/T-011 | P0؛ جهاز |
 | Vehicles وعجلاتها وجنازيرها | `Engine/Vehicle`؛ `TestVehicleSubsystem` يشمل الحركة والفرامل والكتلة والتروس والكاميرا واللمس | 2 | حركة kinematic وليست rigid-body physics؛ نموذجان procedural فقط | T-031 | P1؛ مضيف ثم جهاز |
 | Vehicle LOD | `ProceduralLowPoly/HighDetail` واختيار حسب المسافة في `AndroidApp` | 1–2 للنموذج، 1 للاختيار | لا نظام LOD عاماً ولا hysteresis/قياس انتقال؛ الوحدات والمباني غير مشمولة | T-016 | P1؛ جهاز وقياس |
-| TacticsGame | `Engine/Game/TacticsGame.*`؛ 6 مهمات وحتمية وفوز واختبارات أوامر/تعزيزات | 2 | ما زال داخل `Engine/Game` بدلاً من `Game/` المستقل؛ لا اختبار sanitizers ضمن CI | T-006 | P0؛ مضيف/CI |
+| TacticsGame | `samples/frontline_command/TacticsGame.*`؛ 6 مهمات وحتمية وفوز واختبارات أوامر/تعزيزات | 2 | موجود في عينة Frontline Command خارج النواة بعد M-01؛ لا اختبار sanitizers ضمن CI | T-006 | P0؛ مضيف/CI |
 | WarGame presentation/HUD/persistence | `Platform/Android/WarGame.*`؛ `TestWarGamePresentation` | 2 للمنطق | واجهة وHUD فعليان غير مثبتين على شاشة؛ لا اختبار لمس متعدد حقيقي أو استعادة lifecycle | T-007/T-001 | P0؛ جهاز |
 | Android lifecycle/input/storage | `AndroidApp.cpp` ‏2305 أسطر و`main.cpp`؛ يُبنى NDK | 1 | لا اختبارات Android instrument/host؛ الملف يتجاوز 800 سطر؛ pause/resume/low-memory غير متحقق منها | T-007 | P0؛ جهاز |
 | Fallback Screen | `FallbackScreen.*` | 1 | لا دليل على تفعيله أو وضوحه عند فشل Vulkan | T-001 | P0؛ جهاز |

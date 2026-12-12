@@ -1,4 +1,4 @@
-#include "Engine/Game/TacticsGame.h"
+#include "TacticsGame.h"
 
 #include <algorithm>
 #include <array>

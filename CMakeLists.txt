@@ -31,7 +31,7 @@ add_library(engine_preview SHARED
     "${CPP_ROOT}/Engine/Core/Time/Time.cpp"
     "${CPP_ROOT}/Engine/Core/Input/Input.cpp"
     "${CPP_ROOT}/Engine/Core/Engine.cpp"
-    "${CPP_ROOT}/Engine/Game/TacticsGame.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/samples/frontline_command/TacticsGame.cpp"
     "${CPP_ROOT}/Engine/Scene/Camera.cpp"
     "${CPP_ROOT}/Engine/Scene/CameraTouchController.cpp"
     "${CPP_ROOT}/Engine/Scene/Scene.cpp"
@@ -59,6 +59,7 @@ add_library(engine_preview SHARED
 )
 
 target_include_directories(engine_preview PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}"
     "${CPP_ROOT}"
     "${NATIVE_APP_GLUE_DIR}"
 )

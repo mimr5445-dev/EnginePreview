@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Engine/Game/TacticsGame.h"
+#include "samples/frontline_command/TacticsGame.h"
 
 #include <array>
 #include <chrono>
