@@ -23,9 +23,11 @@
   check                                          فحص شامل يفشل إن كان أي شيء غير مكتمل
 """
 import argparse
+import json
 import os
 import re
 import signal
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -43,7 +45,8 @@ CATEGORIES = ["process", "android", "rendering", "architecture", "debugging",
               "performance", "docs", "git", "testing"]
 STATUSES = ["todo", "claimed", "in_progress", "blocked", "done", "dropped"]
 ACTIVE = ("claimed", "in_progress")
-RESULT_SECTIONS = ["## الناتج", "## الملفات المتأثرة", "## الأدلة", "## المشكلات",
+RESULT_SECTIONS = ["## الناتج", "## الإصدار والتسليم", "## الملفات المتأثرة",
+                   "## الخطوات المنفذة", "## الأدلة", "## المشكلات",
                    "## ماذا يبني عليه التالي", "## الدروس"]
 REQUIRED_META = {
     "failure": ["id", "title", "author", "date", "tags"],
@@ -185,6 +188,10 @@ def split_list(text):
     return [t.strip() for t in (text or "").split(",") if t.strip()]
 
 
+def a_no_push(a):
+    return bool(getattr(a, "no_push", False))
+
+
 # ---------- المهام ----------
 def get_tasks():
     tasks = {}
@@ -247,8 +254,16 @@ RESULT_TEMPLATE = """# نتيجة {tid}: {title}
 ## الناتج
 …
 
+## الإصدار والتسليم
+- إصدار التطوير: …
+- الفرع/PR: …
+- الدمج: تلقائي بعد نجاح الفحوص وCI
+
 ## الملفات المتأثرة
 …
+
+## الخطوات المنفذة
+1. …
 
 ## الأدلة
 …
@@ -280,6 +295,9 @@ def validate_result(tid):
         sec = section(text, h)
         if h == "## الدروس":
             ok = any(l.strip().startswith("- ") and l.strip() != "- …" for l in sec.splitlines())
+        elif h == "## الخطوات المنفذة":
+            ok = any(re.match(r"\s*(?:[-*]|\d+\.)\s+\S", l) and l.strip() not in ("- …", "1. …")
+                     for l in sec.splitlines())
         else:
             ok = meaningful(sec)
         if not ok:
@@ -374,6 +392,12 @@ def print_context(tid, tasks):
             sec = section(text, h)
             if meaningful(sec):
                 print(f"{h}\n" + "\n".join(sec.splitlines()[:8]))
+    dependents = [t for t, (_, m2, _) in tasks.items()
+                  if tid in deps_of(m2) and status(m2) not in ("done", "dropped")]
+    if dependents:
+        print("\n--- مهام تعتمد على نتيجة هذه المهمة ---")
+        for t in dependents:
+            print(f"- {t} {tasks[t][1].get('title')} [{status(tasks[t][1])}]")
     tags = set(m.get("tags") or [])
     related = [(k, meta) for k, _, meta, _ in all_entries() if tags & set(meta.get("tags") or [])]
     if related:
@@ -497,7 +521,7 @@ def cmd_task_next(a):
                 print(f"- {tid} [{status(m)}] {m.get('claimed_by') or m.get('blocked_reason') or ''}")
         return
     if a.claim:
-        _claim(cands[0][1], a.agent, tasks)
+        _claim(cands[0][1], a.agent, tasks, a_no_push(a))
         print_context(cands[0][1], get_tasks())
         return
     print("المهام المتاحة مرتبة حسب الأفضلية:")
@@ -507,7 +531,125 @@ def cmd_task_next(a):
     print_context(cands[0][1], tasks)
 
 
-def _claim(tid, agent, tasks):
+def project_version():
+    try:
+        data = json.loads(PROJECT.read_text(encoding="utf-8"))
+        return str(data.get("version") or "0.1.0")
+    except (OSError, ValueError, TypeError):
+        return "0.1.0"
+
+
+def development_version(tid):
+    short = git_output(["rev-parse", "--short", "HEAD"]) or "uncommitted"
+    return f"{project_version()}+{tid}.{short}"
+
+
+def git_output(args, check=False):
+    try:
+        proc = subprocess.run(["git", *args], cwd=ROOT, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError:
+        return None
+    if check and proc.returncode != 0:
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def git_run(args, capture=False):
+    return subprocess.run(["git", *args], cwd=ROOT, text=True,
+                          stdout=subprocess.PIPE if capture else None,
+                          stderr=subprocess.PIPE if capture else None)
+
+
+def write_pointer():
+    tasks = get_tasks()
+    active = [(tid, m) for tid, (_, m, _) in tasks.items() if status(m) in ACTIVE]
+    done = [(m.get("done_at") or "", tid, m) for tid, (_, m, _) in tasks.items()
+            if status(m) == "done" and m.get("done_at")]
+    branch = git_output(["branch", "--show-current"]) or "—"
+    if active:
+        tid, m = sorted(active, key=lambda item: item[0])[0]
+        state = status(m).upper()
+        claimed = m.get("claimed_by") or "—"
+        next_action = "أكمل النتيجة ثم `task complete` و`tools/ship.py`"
+    elif done:
+        _, tid, m = max(done)
+        state = "DONE"
+        claimed = m.get("claimed_by") or "—"
+        candidates = ranked(tasks)
+        next_action = (f"المهمة التالية المتاحة: `{candidates[0][1]}` عبر `task next --claim`"
+                       if candidates else "لا توجد مهمة متاحة؛ راجع `task list`")
+    else:
+        tid, m, state, claimed = "—", {}, "IDLE", "—"
+        next_action = "استخدم `task next --claim`"
+    title = m.get("title", "—")
+    task_path = next((p for t, (p, _, _) in tasks.items() if t == tid), None)
+    task_ref = str(task_path.relative_to(ROOT)) if task_path else "—"
+    text = f"""# الاستلام النشط
+
+> ملف مولّد للتوافق فقط. مصدر الحقيقة هو `docs/knowledge/tasks/`، ولا
+> يُستخدم هذا الملف للاستلام اليدوي.
+
+| الحقل | القيمة |
+|---|---|
+| المهمة | `{tid}` — {title} |
+| الحالة | `{state}` |
+| المُستلِم | `{claimed}` |
+| الفرع | `{branch}` |
+| الاستلام | `{task_ref}` |
+| النتيجة | `docs/knowledge/results/{tid}.md` |
+| لوحة المهام | `docs/PROGRESS.md` |
+| الإجراء التالي | {next_action} |
+| التسليم | `python3 tools/ship.py --task {tid} --agent <معرّفك>` |
+"""
+    (K.parent / "CURRENT_TASK.md").write_text(text, encoding="utf-8")
+
+
+def write_board():
+    proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "task", "board"],
+                          cwd=ROOT, text=True, stdout=subprocess.PIPE, check=True)
+    (K.parent / "PROGRESS.md").write_text(proc.stdout, encoding="utf-8")
+    write_pointer()
+
+
+def publish_claim(tid, agent):
+    """Commit and push a claim before any development. First successful push wins."""
+    write_board()
+    paths = [str(TASKS), str(RESULTS), str(LEDGER), str(K.parent / "PROGRESS.md")]
+    add = git_run(["add", "--", *paths])
+    if add.returncode != 0:
+        print("تعذر تجهيز الاستلام في git؛ لا تبدأ التنفيذ.", file=sys.stderr)
+        return False
+    staged = git_run(["diff", "--cached", "--quiet"])
+    if staged.returncode == 0:
+        print("الاستلام مسجل ومطابق للفهرس؛ تحقق من الدفع قبل البدء.")
+    else:
+        commit = git_run(["commit", "-m", f"claim({tid}): {agent}"])
+        if commit.returncode != 0:
+            print("فشل commit الاستلام؛ لا تبدأ التنفيذ قبل حله.", file=sys.stderr)
+            return False
+    push = git_run(["push", "-u", "origin", "HEAD"])
+    if push.returncode != 0:
+        print("فشل push الاستلام؛ لا تبدأ التنفيذ. حدّث الفرع وأعد task next.",
+              file=sys.stderr)
+        return False
+    print(f"نُشر استلام {tid} على الفرع البعيد. الآن فقط ابدأ التنفيذ.")
+    return True
+
+
+def claim_is_published(tid, tasks):
+    path = tasks[tid][0]
+    upstream = git_output(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+    if not upstream:
+        return False
+    try:
+        rel = path.relative_to(ROOT)
+    except ValueError:
+        return False
+    return git_output(["diff", "--quiet", upstream, "--", str(rel)]) is not None
+
+
+def _claim(tid, agent, tasks, no_push=False):
     path, m, body = tasks[tid]
     if m.get("claimed_by") and m["claimed_by"] != agent and not lease_expired(m):
         sys.exit(f"المهمة {tid} مستلمة من {m['claimed_by']} حتى {m.get('claimed_at')} (+{m.get('lease_hours')} ساعة)")
@@ -523,8 +665,11 @@ def _claim(tid, agent, tasks):
     ensure_result_template(tid, m.get("title", ""))
     ledger_add("claim", tid, tid, agent, ("استيلاء على عقد منتهٍ" if took_over else "استلام"))
     print(f"استُلمت {tid} بواسطة {agent}.")
-    print("ادفعه قبل أي تعديل ليراه الآخرون. أول دفع للاستلام يفوز:")
-    print(f"  git add docs/knowledge && git commit -m 'claim({tid}): {agent}' && git push")
+    if not no_push:
+        if not publish_claim(tid, agent):
+            sys.exit(1)
+    else:
+        print("تحذير: الاستلام محلي فقط (--no-push). لن يُسمح بـ task start.")
 
 
 def cmd_task_claim(a):
@@ -534,7 +679,7 @@ def cmd_task_claim(a):
         sys.exit(f"خطأ: المهمة {tid} غير موجودة")
     if not available(tasks[tid][1]):
         sys.exit(f"المهمة {tid} ليست متاحة (الحالة: {status(tasks[tid][1])})")
-    _claim(tid, need(a.agent, "agent"), tasks)
+    _claim(tid, need(a.agent, "agent"), tasks, a_no_push(a))
 
 
 def _owned(tid, agent, tasks):
@@ -551,8 +696,11 @@ def cmd_task_start(a):
     m = _owned(a.id, need(a.agent, "agent"), tasks)
     if status(m) != "claimed":
         sys.exit(f"الحالة الحالية {status(m)}، والبدء يكون من claimed فقط")
+    if not claim_is_published(a.id, tasks):
+        sys.exit(f"الاستلام غير منشور على upstream. ادفعه أولاً ثم ابدأ {a.id}.")
     update_task(a.id, tasks, status="in_progress")
     ledger_add("start", a.id, a.id, a.agent, "بدء التنفيذ")
+    write_board()
     print(f"{a.id} قيد التنفيذ")
 
 
@@ -612,17 +760,25 @@ def cmd_task_complete(a):
         for e in errors:
             print(" -", e)
         sys.exit(1)
-    update_task(a.id, tasks, status="done", done_at=stamp(), claimed_by=m.get("claimed_by", ""))
+    update_task(a.id, tasks, status="done", done_at=stamp(),
+                dev_version=development_version(a.id), claimed_by=m.get("claimed_by", ""))
     tasks = get_tasks()
     unlocked = [t for t, (_, m2, _) in tasks.items()
                 if a.id in deps_of(m2) and status(m2) == "todo" and not deps_unmet(m2, tasks)]
     if unlocked:
         append_to_result(a.id, "## المهام المفتوحة بعد هذا",
-                         "\n".join(f"- {t} {tasks[t][1].get('title')}" for t in unlocked))
+                         "\n".join(f"- {t} {tasks[t][1].get('title')} — متاحة للتطوير الآن"
+                                  for t in unlocked))
     ledger_add("complete", a.id, a.id, a.agent, "اكتملت" + (f"، وفُتحت: {', '.join(unlocked)}" if unlocked else ""))
-    print(f"{a.id} اكتملت.")
     for t in unlocked:
-        print(f"  أصبحت متاحة: {t} {tasks[t][1].get('title')}")
+        ledger_add("ready", t, a.id, a.agent, f"أصبحت {t} متاحة للتطوير بعد اكتمال {a.id}")
+    print(f"{a.id} اكتملت. إصدار التطوير: {development_version(a.id)}")
+    if not unlocked:
+        print("لا توجد مهام جديدة فُتحت بهذا الإكمال؛ راجع task list.")
+    for t in unlocked:
+        print(f"  أصبحت متاحة للتطوير الآن: {t} {tasks[t][1].get('title')}")
+    write_board()
+    print(f"  الوكيل التالي: python3 tools/kb.py task next --agent <id> --claim")
 
 
 def cmd_task_graph(_):
@@ -635,6 +791,7 @@ def cmd_task_graph(_):
 
 def cmd_task_board(_):
     tasks = get_tasks()
+    write_pointer()
     print("# لوحة التقدم (مُولَّدة من docs/knowledge/tasks)\n")
     print("| المهمة | الاسم | الحالة | الأولوية | يعتمد على | المستلم | النتيجة |")
     print("|---|---|---|---|---|---|---|")
@@ -787,8 +944,12 @@ def build_parser():
     tn.set_defaults(fn=cmd_task_new)
     ts.add_parser("list").set_defaults(fn=cmd_task_list)
     nx = ts.add_parser("next"); nx.add_argument("--agent"); nx.add_argument("--claim", action="store_true")
+    nx.add_argument("--no-push", dest="no_push", action="store_true", help=argparse.SUPPRESS)
     nx.set_defaults(fn=cmd_task_next)
-    for name, fn in (("claim", cmd_task_claim), ("start", cmd_task_start), ("renew", cmd_task_renew),
+    cl = ts.add_parser("claim"); cl.add_argument("id"); cl.add_argument("--agent", required=True)
+    cl.add_argument("--no-push", dest="no_push", action="store_true", help=argparse.SUPPRESS)
+    cl.set_defaults(fn=cmd_task_claim)
+    for name, fn in (("start", cmd_task_start), ("renew", cmd_task_renew),
                      ("complete", cmd_task_complete)):
         p = ts.add_parser(name); p.add_argument("id"); p.add_argument("--agent", required=True)
         p.set_defaults(fn=fn)
