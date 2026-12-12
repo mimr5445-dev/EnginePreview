@@ -160,14 +160,23 @@ app/src/main/cpp/
     Log.h, Log.cpp                  Existing app/Vulkan log adapter
     RenderSettings.h                Shared background-color setting
   Platform/Android/
-    AndroidApp.h, AndroidApp.cpp    NativeActivity lifecycle/event/input bridge,
-                                    five preview scenes, VFX controls, and perf logging
-    WarGame.h/.cpp                  Playable game scene/HUD/orders, tactical camera,
-                                    procedural unit visuals, tutorial, persistence,
-                                    and VFX/audio event presentation
+    AndroidApp.h                    Public NativeActivity entry point
+    native/
+      AndroidInternal.h             Shared ActivityState and internal contracts
+      AndroidApp.cpp                Lifecycle callbacks, main loop, and perf logging
+      AndroidInput.cpp              Touch routing, game gestures, and control panels
+      AndroidOverlay.cpp            HUD/action text and fallback statistics
+      PreviewScenes.cpp             Material, Earth, terrain, and vehicle scenes
+      PreviewControls.cpp           Preview cameras, material controls, and LOD
+      VfxScene.cpp                  VFX preview scene, loops, and GPU fallback
     GameAudio.h/.cpp                Android SoundPool bridge with host-safe no-op
                                     behavior, bounded streams, and throttled cues
     FallbackScreen.h/.cpp           Software error/status screen
+  samples/frontline_command/
+    TacticsGame.h/.cpp              Sample-owned tactical simulation
+    android/WarGame.h/.cpp          Sample-owned playable scene/HUD/orders,
+                                    tactical camera, procedural unit visuals,
+                                    tutorial, persistence, and VFX/audio events
   Graphics/Vulkan/
     VulkanRenderer.h/.cpp           Swapchain, PBR/atmosphere meshes, timestamp queries,
                                     estimated GPU memory, shadow map, and overlay
