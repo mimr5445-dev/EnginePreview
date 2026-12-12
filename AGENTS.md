@@ -2,14 +2,16 @@
 
 ## نظام التشغيل الحالي
 
-- ابدأ بـ`docs/ARCHITECTURE.md`؛ فهو المرجع المعماري الحالي المقدَّم من
-  المالك في `files.zip`، ويحل محل الدستور السابق عند التعارض.
-- شغّل `python3 tools/kb.py onboard` واقرأ `docs/knowledge/ONBOARDING.md`
-  قبل العمل، والتزم بالفلسفة والسجل والفشل والدروس.
-- `docs/AGENT_CONSTITUTION.md` محفوظ كسجل تاريخي وخارطة سابقة. لا تُنفّذ
-  مهام M-01–M-07 الخاصة بترحيل البنية إلا ضمن مهمة مستلمة ومنفصلة.
-- بعد أي مهمة: `python3 tools/kb.py check` إلزامي، مع تقرير يحتوي
-  `## الدروس` وسجل في `docs/knowledge/LEDGER.md`.
+- ابدأ بـ`docs/ARCHITECTURE.md`؛ فهو المرجع المعماري المقدم من المالك.
+- شغّل `python3 tools/kb.py onboard`، واقرأ
+  `docs/knowledge/ONBOARDING.md` و`docs/knowledge/COLLABORATION.md`.
+- مصدر الحقيقة للمهام هو `docs/knowledge/tasks/`، وللنتائج
+  `docs/knowledge/results/`، وللأحداث `docs/knowledge/LEDGER.md`.
+  `docs/PROGRESS.md` لوحة مولدة ولا تُحرر يدوياً.
+- لا يوجد قفل `CURRENT_TASK.md` يدوي؛ الاستلام والعقود والحجب تتم عبر
+  `tools/kb.py task` وفق النظام الجديد.
+- بعد أي مهمة: أكمل نتيجتها ثم `python3 tools/kb.py task complete` و
+  `python3 tools/kb.py check`.
 
 ## الغاية المعمارية
 
@@ -111,18 +113,24 @@ tools/
 
 ## استلام المهام قبل أي تطوير
 
-هذا المستودع قد يعمل عليه أكثر من وكيل. قبل تعديل أي ملف، يجب على الوكيل:
+هذا المستودع قد يعمل عليه أكثر من وكيل. المهام لا تُوزع يدوياً؛ الأداة
+تختار المتاح وفق الاعتماديات والأولوية وآخر ما اكتمل:
 
-1. قراءة `docs/ARCHITECTURE.md` وخصوصاً القسم 7، ثم تشغيل
-   `python3 tools/kb.py onboard` وقراءة `docs/knowledge/ONBOARDING.md`.
-2. قراءة `docs/CURRENT_TASK.md` و`docs/PROGRESS.md` وآخر التقارير والسجلات.
-   يُرجع إلى `AGENT_CONSTITUTION.md` للتاريخ فقط عند عدم التعارض.
-3. عدم تعديل مهمة `IN_PROGRESS` مستلمة لوكيل آخر.
-4. إعلان الاستلام في `CURRENT_TASK.md` و`PROGRESS.md` ثم commit/push قبل
-   بدء التنفيذ، مع معرّف الوكيل والوقت والفرع والنطاق.
-5. تحديث آخر نبضة والإجراء التالي، وكتابة HANDOFF واضح عند التوقف.
-6. تشغيل `python3 tools/kb.py check` وكتابة `## الدروس` في التقرير.
-7. عدم دمج PR إلا بعد CI ناجح وتفويض المالك؛ الاستلام لا يعني تفويض الدمج.
+1. اقرأ `docs/ARCHITECTURE.md` و`docs/knowledge/COLLABORATION.md`، ثم شغّل
+   `python3 tools/kb.py onboard`.
+2. استلم مهمة بالأمر:
+   `python3 tools/kb.py task next --agent <معرّفك> --claim`.
+   يمكن تحديد مهمة متاحة بـ`task claim ID --agent <معرّفك>`.
+3. ادفع الاستلام فوراً إلى الفرع قبل أي تعديل:
+   `git add docs/knowledge && git commit -m "claim(ID): <معرّفك>" && git push`.
+   أول دفع ناجح يفوز؛ إن رُفض الدفع فحدّث الفرع وشغّل `task list`.
+4. ابدأ التنفيذ بـ`python3 tools/kb.py task start ID --agent <معرّفك>`،
+   وجدّد العقد بـ`task renew` عند العمل الطويل.
+5. عند التوقف استخدم `task release --note "..."` أو
+   `task block --reason "..."`؛ لا تترك مهمة صامتة.
+6. اكتب `docs/knowledge/results/ID.md` بأقسامه المطلوبة ودروسه، ثم
+   `task complete` و`task board > docs/PROGRESS.md` و`kb.py check`.
+7. لا دمج إلا بعد نجاح CI وتفويض المالك؛ الاستلام لا يعني تفويض الدمج.
 
 عند تعارض هذه التعليمات مع قيد منصة يمنع إنشاء الفروع أو التبديل بينها،
 يُستخدم فرع الجلسة الحالي ويُوثّق ذلك بدلاً من مخالفة قيد المنصة.

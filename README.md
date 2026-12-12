@@ -5,25 +5,28 @@
 ## نظام المستودع والذاكرة
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): المعمارية وقواعد الطبقات
-  والإصدارات وسلم التحقق وخارطة الترحيل M-01–M-07.
+  والإصدارات وسلم التحقق وخارطة الترحيل.
 - [`docs/knowledge/README.md`](docs/knowledge/README.md): الذاكرة الحية
-  للقرارات والفشل والملاحظات والأفكار والمهارات.
-- [`docs/CURRENT_TASK.md`](docs/CURRENT_TASK.md): استلام المهمة الحي بين
-  الوكلاء، و[`docs/PROGRESS.md`](docs/PROGRESS.md): لوحة التقدم.
+  للمهام والنتائج والفشل والملاحظات والأفكار والمهارات.
+- [`docs/knowledge/COLLABORATION.md`](docs/knowledge/COLLABORATION.md):
+  الاستلام الذاتي والعقود والتعاون بين الوكلاء.
+- [`docs/PROGRESS.md`](docs/PROGRESS.md): لوحة **مولّدة** من
+  `docs/knowledge/tasks/`؛ لا تُحرّر يدوياً.
 
 قبل العمل:
 
 ```sh
 python3 tools/kb.py onboard
+python3 tools/kb.py task next --agent <معرّفك> --claim
 ```
 
-وبعد العمل، مع كتابة قسم `## الدروس` في تقرير المهمة:
+وبعد كتابة نتيجة المهمة:
 
 ```sh
+python3 tools/kb.py task complete <ID> --agent <معرّفك>
+python3 tools/kb.py task board > docs/PROGRESS.md
 python3 tools/kb.py check
 ```
-
-المشروع الرئيسي هو تطوير المحرك وواجهاته وأنظمته العامة، وليست تطوير تجربة واحدة متصلة بباقي الأقسام. أي تطبيق أو لعبة أو عرض تجريبي يوضع في قسم مستقل عن النواة، ويستخدم واجهات المحرك دون جعله مملوكاً لتلك التجربة أو معرفة تفاصيلها.
 
 ## مكان التطبيق الحالي
 
