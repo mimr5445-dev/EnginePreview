@@ -119,7 +119,7 @@ jobs:
       - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
-          name: frontline-command-release-apk-${{ github.run_number }}
+          name: rm-release-apk-${{ github.run_number }}
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14

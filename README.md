@@ -44,6 +44,12 @@ The uploaded `rok-main.zip` reference inspired the military-scenario concept: a 
 
 ## Current sample build (not final-game acceptance)
 
+The Android launcher and activity label are **RM**, the native library is
+`librm.so`, and the CI artifact is `rm-release-apk-<run number>`. The Gradle
+namespace is `dev.mimr5445.rm`. The installed `applicationId` intentionally
+remains `com.frontlinecommand.game` until D-002 is confirmed, because changing
+it changes the upgrade identity of every existing install.
+
 The APK launches directly into the game, not into an engine preview. Release 3.0 includes a six-mission campaign, an all-map skirmish mode, three difficulty levels, mission briefings, guided first-mission controls, persistent unlocks/settings/best scores, star ratings, sound effects, and a complete victory/defeat/retry loop.
 
 | Mission | Battlefield | Objective |
@@ -138,7 +144,7 @@ the checked-in bytecode is never an input to the APK. The header check needs no
 compiler, while the Android build fails if any GLSL source does not compile. `.github/workflows/android.yml` runs the dependency-free C++20
 Engine Core tests and builds `assembleRelease` on every push and pull request;
 it can also be run manually. A successful run uploads **`app-release.apk`** as
-the `frontline-command-release-apk-<run number>` artifact for 14 days. The
+the `rm-release-apk-<run number>` artifact for 14 days. The
 workflow installs the pinned SDK, NDK, and CMake packages and emits test,
 Gradle, and CMake errors in the job log.
 

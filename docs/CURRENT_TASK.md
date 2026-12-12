@@ -5,12 +5,12 @@
 
 | الحقل | القيمة |
 |---|---|
-| المهمة | `M-05` — ترجمة الشيدرات داخل البناء |
+| المهمة | `M-07` — توحيد الهوية RM في الشيفرة |
 | الحالة | `DONE` |
 | المُستلِم | `arena-session-f02587e1` |
 | الفرع | `arena/f02587e1-enginepreview` |
-| الاستلام | `docs/knowledge/tasks/M-05-ترجمة-الشيدرات-داخل-البناء.md` |
-| النتيجة | `docs/knowledge/results/M-05.md` |
+| الاستلام | `docs/knowledge/tasks/M-07-توحيد-الهوية-RM-في-الشيفرة.md` |
+| النتيجة | `docs/knowledge/results/M-07.md` |
 | لوحة المهام | `docs/PROGRESS.md` |
-| الإجراء التالي | المهمة التالية المتاحة: `M-07` عبر `task next --claim` |
-| التسليم | `python3 tools/ship.py --task M-05 --agent <معرّفك>` |
+| الإجراء التالي | لا توجد مهمة متاحة؛ راجع `task list` |
+| التسليم | `python3 tools/ship.py --task M-07 --agent <معرّفك>` |

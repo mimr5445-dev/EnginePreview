@@ -8,7 +8,7 @@
 | M-04 | تقسيم VulkanRenderer.cpp | done | 3 | - | arena-session-f02587e1 | docs/knowledge/results/M-04.md |
 | M-05 | ترجمة الشيدرات داخل البناء | done | 3 | M-04 | arena-session-f02587e1 | docs/knowledge/results/M-05.md |
 | M-06 | فحص الطبقات في CI | done | 2 | M-01, M-02 | arena-session-f02587e1 | docs/knowledge/results/M-06.md |
-| M-07 | توحيد الهوية RM في الشيفرة | claimed | 3 | T-003 | arena-session-f02587e1 | docs/knowledge/results/M-07.md |
+| M-07 | توحيد الهوية RM في الشيفرة | done | 3 | T-003 | arena-session-f02587e1 | docs/knowledge/results/M-07.md |
 | T-000 | خط البناء والاختبارات | done | 1 | - | arena-ai-coding-agent | docs/knowledge/results/T-000.md |
 | T-001 | التحقق على الجهاز | blocked | 1 | - | - | docs/knowledge/results/T-001.md |
 | T-002 | جرد النواقص الفعلية | done | 1 | T-000 | arena-ai-coding-agent | docs/knowledge/results/T-002.md |

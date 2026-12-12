@@ -20,5 +20,8 @@ jobs:
       - name: Test layer checker and its failure exit status
         run: python3 -m unittest tests/test_layers.py -v
 
+      - name: Verify RM identity in build and user-visible strings
+        run: python3 -m unittest tests/test_identity.py -v
+
       - name: Reject stale or tampered SPIR-V headers
         run: python3 tools/compile_shaders.py --check

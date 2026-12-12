@@ -286,7 +286,7 @@ bool DrawFallbackScreen(ANativeWindow* window,
     const int titleY = std::min(buffer.height - 8 * scale, buffer.height * 56 / 100);
     const int headlineY = std::min(buffer.height - 8 * scale, buffer.height * 66 / 100);
     const int detailY = std::min(buffer.height - 8 * scale, buffer.height * 75 / 100);
-    DrawCenteredText(buffer, "ENGINE PREVIEW", titleY, scale, 225, 232, 244);
+    DrawCenteredText(buffer, "RM", titleY, scale, 225, 232, 244);
     DrawCenteredText(buffer, headline == nullptr ? "VULKAN ERROR" : headline,
                      headlineY, scale, 255, 130, 120);
     DrawCenteredText(buffer, detail == nullptr ? "SEE LOGCAT FOR DETAILS" : detail,

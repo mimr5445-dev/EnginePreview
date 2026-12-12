@@ -125,9 +125,9 @@ bool VulkanRenderer::CreateInstance(std::string& error) {
 
     VkApplicationInfo applicationInfo{};
     applicationInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    applicationInfo.pApplicationName = "Engine Preview";
+    applicationInfo.pApplicationName = "RM";
     applicationInfo.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
-    applicationInfo.pEngineName = "Engine Preview Native Core";
+    applicationInfo.pEngineName = "RM Native Core";
     applicationInfo.engineVersion = VK_MAKE_VERSION(0, 1, 0);
     applicationInfo.apiVersion = VK_API_VERSION_1_0;
 

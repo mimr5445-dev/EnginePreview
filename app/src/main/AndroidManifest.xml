@@ -9,7 +9,7 @@
         android:allowBackup="false"
         android:hasCode="false"
         android:icon="@drawable/ic_launcher"
-        android:label="Frontline Command"
+        android:label="RM"
         android:roundIcon="@drawable/ic_launcher"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
@@ -17,12 +17,12 @@
             android:name="android.app.NativeActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|density|uiMode"
             android:exported="true"
-            android:label="Frontline Command"
+            android:label="RM"
             android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.Material.NoActionBar">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="frontline_command" />
+                android:value="rm" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

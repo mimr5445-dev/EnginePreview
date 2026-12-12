@@ -198,7 +198,7 @@ void RunAndroidApp(android_app* app) {
     app->userData = &state;
     app->onAppCmd = OnAppCommand;
     app->onInputEvent = OnInputEvent;
-    EP_LOG_INFO("Frontline Command NativeActivity started.");
+    EP_LOG_INFO("RM NativeActivity started.");
 
     if (!state.engine.Initialize()) {
         SetFallback(state, "ENGINE INIT FAILED", "SEE LOGCAT FOR DETAILS");
@@ -407,7 +407,7 @@ void RunAndroidApp(android_app* app) {
     app->userData = nullptr;
     app->onAppCmd = nullptr;
     app->onInputEvent = nullptr;
-    EP_LOG_INFO("Engine Preview NativeActivity stopped.");
+    EP_LOG_INFO("RM NativeActivity stopped.");
     Logger::Global().SetSink(nullptr);
 }
 

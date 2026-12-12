@@ -3,11 +3,14 @@ plugins {
 }
 
 android {
-    namespace 'com.frontlinecommand.game'
+    namespace 'dev.mimr5445.rm'
+
     compileSdk 35
     ndkVersion '27.2.12479018'
 
     defaultConfig {
+        // D-002 is still open: keep the installed identity until the owner
+        // confirms the final applicationId. The build namespace above is RM.
         applicationId 'com.frontlinecommand.game'
         minSdk 24
         targetSdk 35
