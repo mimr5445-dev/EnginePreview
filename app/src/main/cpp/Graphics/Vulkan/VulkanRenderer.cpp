@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -411,6 +412,7 @@ void VulkanRenderer::SetBackgroundColor(const Core::Color& color) noexcept {
 VulkanRenderer::PerformanceMetrics VulkanRenderer::GetPerformanceMetrics() const noexcept {
     PerformanceMetrics metrics{};
     metrics.gpuFrameMilliseconds = gpuFrameMilliseconds_;
+    metrics.drawCalls = drawCalls_;
     metrics.gpuTimestampQueriesAvailable = timestampQueryPool_ != VK_NULL_HANDLE;
     metrics.gpuFrameTimeAvailable = gpuFrameTimeAvailable_;
 
@@ -597,11 +599,17 @@ bool VulkanRenderer::SelectPhysicalDevice(std::string& error) {
         graphicsQueueFamily_ = graphicsFamily;
         presentQueueFamily_ = presentFamily;
         deviceName_ = properties.deviceName;
-        EP_LOG_INFO("Selected Vulkan device: %s (API %u.%u.%u).",
-                    deviceName_.c_str(),
-                    VK_VERSION_MAJOR(properties.apiVersion),
-                    VK_VERSION_MINOR(properties.apiVersion),
-                    VK_VERSION_PATCH(properties.apiVersion));
+        char driverInfo[96]{};
+        std::snprintf(driverInfo, sizeof(driverInfo),
+                      "%u.%u.%u API %u.%u.%u",
+                      VK_VERSION_MAJOR(properties.driverVersion),
+                      VK_VERSION_MINOR(properties.driverVersion),
+                      VK_VERSION_PATCH(properties.driverVersion),
+                      VK_VERSION_MAJOR(properties.apiVersion),
+                      VK_VERSION_MINOR(properties.apiVersion),
+                      VK_VERSION_PATCH(properties.apiVersion));
+        driverInfo_ = driverInfo;
+        EP_LOG_INFO("Selected Vulkan device: %s (%s).", deviceName_.c_str(), driverInfo_.c_str());
         return true;
     }
 
@@ -2508,6 +2516,7 @@ void VulkanRenderer::DrawParticles(
             static_cast<VkDeviceSize>(batch.firstInstance) * sizeof(ParticleInstance);
         vkCmdBindVertexBuffers(commandBuffer, 0, 1, &cpuParticleInstanceBuffer_, &offset);
         vkCmdDraw(commandBuffer, 6, batch.instanceCount, 0, 0);
+        ++drawCalls_;
     }
 
     for (const auto& effect : vfxFrame->gpuEffects) {
@@ -2523,6 +2532,7 @@ void VulkanRenderer::DrawParticles(
         vkCmdBindVertexBuffers(commandBuffer, 0, 1, &found->second.instanceBuffer, &offset);
         vkCmdDrawIndirect(commandBuffer, found->second.indirectBuffer, 0, 1,
                           sizeof(VkDrawIndirectCommand));
+        ++drawCalls_;
     }
 }
 
@@ -3261,6 +3271,9 @@ void VulkanRenderer::DrawSceneMesh(
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, static_cast<std::uint32_t>(sizeof(constants)), &constants);
     vkCmdDrawIndexed(draw->commandBuffer, gpuMesh.indexCount, 1, 0, 0, 0);
+    if (draw->drawCalls != nullptr) {
+        ++*draw->drawCalls;
+    }
 }
 
 void VulkanRenderer::DrawShadowMesh(
@@ -3288,6 +3301,9 @@ void VulkanRenderer::DrawShadowMesh(
     vkCmdPushConstants(draw->commandBuffer, draw->pipelineLayout,
                        VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(model), &model);
     vkCmdDrawIndexed(draw->commandBuffer, gpuMesh.indexCount, 1, 0, 0, 0);
+    if (draw->drawCalls != nullptr) {
+        ++*draw->drawCalls;
+    }
 }
 
 bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
@@ -3308,6 +3324,7 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
     if (result != VK_SUCCESS) {
         return SetVulkanError(result, "vkBeginCommandBuffer", error);
     }
+    drawCalls_ = 0;
     if (timestampQueryPool_ != VK_NULL_HANDLE) {
         vkCmdResetQueryPool(commandBuffer, timestampQueryPool_, 0u, 2u);
         vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
@@ -3355,6 +3372,7 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
             shadowDraw.pipelineLayout = shadowPipelineLayout_;
             shadowDraw.globalDescriptorSet = globalDescriptorSet_;
             shadowDraw.gpuMeshes = &gpuMeshes_;
+            shadowDraw.drawCalls = &drawCalls_;
             scene.Graph().Traverse(&VulkanRenderer::DrawShadowMesh, &shadowDraw);
         }
         vkCmdEndRenderPass(commandBuffer);
@@ -3399,6 +3417,7 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, static_cast<std::uint32_t>(sizeof(triangleConstants)), &triangleConstants);
     vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+    ++drawCalls_;
 
     if (scene.IsActive() && scene.Graph().ObjectCount() > 0) {
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipeline_);
@@ -3408,6 +3427,7 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
         drawContext.globalDescriptorSet = globalDescriptorSet_;
         drawContext.gpuMaterials = &gpuMaterials_;
         drawContext.gpuMeshes = &gpuMeshes_;
+        drawContext.drawCalls = &drawCalls_;
         scene.Graph().Traverse(&VulkanRenderer::DrawSceneMesh, &drawContext);
     }
     DrawParticles(commandBuffer, scene, vfxFrame);
@@ -3439,6 +3459,7 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
         if (overlayScissor.extent.width > 0 && overlayScissor.extent.height > 0) {
             vkCmdSetScissor(commandBuffer, 0, 1, &overlayScissor);
             vkCmdDraw(commandBuffer, 6, 1, 0, 0);
+            ++drawCalls_;
         }
     }
 
@@ -3462,6 +3483,7 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
             if (panelScissor.extent.width > 0 && panelScissor.extent.height > 0) {
                 vkCmdSetScissor(commandBuffer, 0, 1, &panelScissor);
                 vkCmdDraw(commandBuffer, 6, 1, 0, 0);
+                ++drawCalls_;
             }
         };
         const auto drawGameActionPanel = [&](std::string_view text) {
@@ -3507,6 +3529,7 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
                 if (buttonScissor.extent.width > 0 && buttonScissor.extent.height > 0) {
                     vkCmdSetScissor(commandBuffer, 0, 1, &buttonScissor);
                     vkCmdDraw(commandBuffer, 6, 1, 0, 0);
+                    ++drawCalls_;
                 }
             }
         };
@@ -3553,6 +3576,7 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
             if (hintScissor.extent.width > 0 && hintScissor.extent.height > 0) {
                 vkCmdSetScissor(commandBuffer, 0, 1, &hintScissor);
                 vkCmdDraw(commandBuffer, 6, 1, 0, 0);
+                ++drawCalls_;
             }
         };
         drawVehicleHint(overlayControls.vehicleSteeringText,
@@ -3561,6 +3585,29 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
         drawVehicleHint(overlayControls.vehiclePedalText,
                         overlayLayout.vehiclePedalLabelX,
                         overlayLayout.vehiclePedalLabelY);
+
+        const Vulkan::DiagnosticsButtonLayout diagnosticsButton =
+            Vulkan::CalculateDiagnosticsButtonLayout(
+                swapchainExtent_.width, swapchainExtent_.height);
+        if (diagnosticsButton.width > 0u && diagnosticsButton.height > 0u) {
+            const OverlayPushConstants diagnosticsConstants = MakeOverlayPushConstants(
+                overlayControls.diagnosticsVisible ? "\n\n   HIDE" : "\n\n   DIAG",
+                diagnosticsButton.scale, diagnosticsButton.x, diagnosticsButton.y);
+            vkCmdPushConstants(commandBuffer, pipelineLayout_,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, static_cast<std::uint32_t>(sizeof(diagnosticsConstants)),
+                               &diagnosticsConstants);
+            VkRect2D diagnosticsScissor{};
+            diagnosticsScissor.offset = {static_cast<std::int32_t>(diagnosticsButton.x),
+                                         static_cast<std::int32_t>(diagnosticsButton.y)};
+            diagnosticsScissor.extent.width = std::min(
+                diagnosticsButton.width, swapchainExtent_.width - diagnosticsButton.x);
+            diagnosticsScissor.extent.height = std::min(
+                diagnosticsButton.height, swapchainExtent_.height - diagnosticsButton.y);
+            vkCmdSetScissor(commandBuffer, 0, 1, &diagnosticsScissor);
+            vkCmdDraw(commandBuffer, 6, 1, 0, 0);
+            ++drawCalls_;
+        }
     }
     vkCmdEndRenderPass(commandBuffer);
     if (timestampQueryPool_ != VK_NULL_HANDLE) {
@@ -3952,6 +3999,8 @@ void VulkanRenderer::Shutdown() noexcept {
     graphicsQueueFamily_ = UINT32_MAX;
     presentQueueFamily_ = UINT32_MAX;
     deviceName_.clear();
+    driverInfo_.clear();
+    drawCalls_ = 0;
     window_ = nullptr;
 }
 

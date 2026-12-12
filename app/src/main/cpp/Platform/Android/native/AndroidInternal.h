@@ -21,6 +21,7 @@
 #include "Graphics/Vulkan/VulkanRenderer.h"
 #include "Platform/Android/FallbackScreen.h"
 #include "Platform/Android/GameAudio.h"
+#include "Platform/Android/native/AndroidDiagnostics.h"
 #include "samples/frontline_command/android/WarGame.h"
 
 #include <android/input.h>
@@ -164,6 +165,13 @@ struct ActivityState {
     std::chrono::steady_clock::time_point nextMetricsLog{};
     std::string fallbackHeadline = "VULKAN UNAVAILABLE";
     std::string fallbackDetail = "CHECK DEVICE SUPPORT";
+    bool diagnosticsVisible = false;
+    bool diagnosticsSaved = false;
+    std::string diagnosticsPath{};
+    std::string diagnosticsFallbackPath{};
+    std::string diagnosticsOverlay{};
+    std::string diagnosticsFallbackLine = "DIAGNOSTICS WAITING";
+    std::chrono::steady_clock::time_point nextDiagnosticsWrite{};
 };
 
 enum class ControlPanelKind : std::uint8_t {
@@ -185,6 +193,7 @@ void SetFallback(ActivityState& state, const char* headline, const char* detail)
 
 ControlPanelHit HitControlPanel(const android_app* app, float x, float y) noexcept;
 bool IsControlPanelPoint(const android_app* app, float x, float y) noexcept;
+bool HitDiagnosticsButton(const android_app* app, float x, float y) noexcept;
 
 std::array<MaterialPtr, 3>& ActiveMaterials(ActivityState& state) noexcept;
 const std::array<MaterialPtr, 3>& ActiveMaterials(const ActivityState& state) noexcept;
@@ -227,5 +236,7 @@ std::string_view BuildActionPanelText(ActivityState& state, std::array<char, 128
 std::string_view BuildOverlayText(ActivityState& state, const EngineStatistics& statistics,
                                   bool isTouchDown, std::array<char, 128>& buffer);
 void RefreshFallbackStatistics(ActivityState& state);
+void ToggleDiagnostics(ActivityState& state);
+void RefreshDiagnostics(ActivityState& state);
 
 }  // namespace EnginePreview::Platform::Android

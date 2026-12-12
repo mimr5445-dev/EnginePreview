@@ -32,6 +32,7 @@ public:
     struct PerformanceMetrics final {
         std::uint64_t estimatedGpuMemoryBytes = 0;
         double gpuFrameMilliseconds = 0.0;
+        std::uint32_t drawCalls = 0;
         bool gpuTimestampQueriesAvailable = false;
         bool gpuFrameTimeAvailable = false;
     };
@@ -43,6 +44,7 @@ public:
         std::string_view vehiclePedalText{};
         bool showCameraPanel = true;
         bool showActionPanel = true;
+        bool diagnosticsVisible = false;
     };
 
     explicit VulkanRenderer(Core::RenderSettings settings = {});
@@ -64,6 +66,7 @@ public:
     bool SupportsGpuParticles() const noexcept { return gpuParticlesSupported_; }
     PerformanceMetrics GetPerformanceMetrics() const noexcept;
     const std::string& DeviceName() const noexcept { return deviceName_; }
+    const std::string& DriverInfo() const noexcept { return driverInfo_; }
     void SetBackgroundColor(const Core::Color& color) noexcept;
 
 private:
@@ -105,6 +108,7 @@ private:
         const std::unordered_map<EnginePreview::EngineCore::Geometry::MeshId, GpuMesh>*
             gpuMeshes = nullptr;
         EnginePreview::EngineCore::Geometry::MeshId lastBoundMesh = 0;
+        std::uint32_t* drawCalls = nullptr;
     };
 
     struct GpuParticleEffect final {
@@ -129,6 +133,7 @@ private:
         const std::unordered_map<EnginePreview::EngineCore::Geometry::MeshId, GpuMesh>*
             gpuMeshes = nullptr;
         EnginePreview::EngineCore::Geometry::MeshId lastBoundMesh = 0;
+        std::uint32_t* drawCalls = nullptr;
     };
 
     bool CreateInstance(std::string& error);
@@ -220,6 +225,7 @@ private:
     std::uint32_t graphicsQueueFamily_ = UINT32_MAX;
     std::uint32_t presentQueueFamily_ = UINT32_MAX;
     std::string deviceName_;
+    std::string driverInfo_;
 
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkFormat swapchainFormat_ = VK_FORMAT_UNDEFINED;
@@ -296,6 +302,7 @@ private:
     double gpuFrameMilliseconds_ = 0.0;
     bool timestampResultsPending_ = false;
     bool gpuFrameTimeAvailable_ = false;
+    std::uint32_t drawCalls_ = 0;
     bool ready_ = false;
 };
 

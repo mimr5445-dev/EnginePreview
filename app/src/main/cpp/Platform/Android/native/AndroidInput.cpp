@@ -37,6 +37,23 @@ ControlPanelHit HitControlPanel(const android_app* app, float x, float y) noexce
 bool IsControlPanelPoint(const android_app* app, float x, float y) noexcept {
     return HitControlPanel(app, x, y).panel != ControlPanelKind::None;
 }
+
+bool HitDiagnosticsButton(const android_app* app, float x, float y) noexcept {
+    if (app == nullptr || app->window == nullptr || !std::isfinite(x) || !std::isfinite(y)) {
+        return false;
+    }
+    const std::int32_t width = ANativeWindow_getWidth(app->window);
+    const std::int32_t height = ANativeWindow_getHeight(app->window);
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    const auto button = EnginePreview::Graphics::Vulkan::CalculateDiagnosticsButtonLayout(
+        static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
+    return x >= static_cast<float>(button.x) &&
+           x < static_cast<float>(button.x + button.width) &&
+           y >= static_cast<float>(button.y) &&
+           y < static_cast<float>(button.y + button.height);
+}
 void ResetGameTouch(ActivityState& state) noexcept {
     state.gameTouch = GameTouchState{};
     state.controlPanelPointerId = -1;
@@ -283,6 +300,12 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
     const std::int32_t rawAction = AMotionEvent_getAction(event);
     const std::int32_t action = rawAction & AMOTION_EVENT_ACTION_MASK;
     const std::size_t pointerCount = AMotionEvent_getPointerCount(event);
+    if (action == AMOTION_EVENT_ACTION_DOWN && pointerCount > 0 &&
+        HitDiagnosticsButton(app, AMotionEvent_getX(event, 0),
+                             AMotionEvent_getY(event, 0))) {
+        ToggleDiagnostics(*state);
+        return 1;
+    }
     auto& input = state->engine.GetInput();
 
     const auto submitAt = [event, &input](std::size_t pointerIndex, TouchPhase phase) {

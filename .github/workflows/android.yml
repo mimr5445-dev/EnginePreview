@@ -49,6 +49,7 @@ jobs:
             app/src/main/cpp/Engine/Lighting/SceneLighting.cpp \
             samples/frontline_command/android/WarGame.cpp \
             app/src/main/cpp/Platform/Android/GameAudio.cpp \
+            app/src/main/cpp/Platform/Android/native/AndroidDiagnostics.cpp \
             -o /tmp/engine-core-tests
           /tmp/engine-core-tests
 

@@ -26,6 +26,7 @@
 #include "Engine/VFX/VfxManager.h"
 #include "Core/Log.h"
 #include "Graphics/Vulkan/OverlayLayout.h"
+#include "Platform/Android/native/AndroidDiagnostics.h"
 
 #include <algorithm>
 #include <array>
@@ -466,6 +467,94 @@ void TestPreviewOverlayLayout() {
     assert(gameLarge.scale == 3u);
     assert(gameLarge.rowHeight > gameCompact.rowHeight);
     assert(gameLarge.y + gameLarge.height + kOverlayTextMargin <= 1920u);
+
+    const auto diagnosticsCompact =
+        EnginePreview::Graphics::Vulkan::CalculateDiagnosticsButtonLayout(320u, 240u);
+    assert(diagnosticsCompact.width == 52u);
+    assert(diagnosticsCompact.height == 24u);
+    assert(diagnosticsCompact.x + diagnosticsCompact.width + kOverlayTextMargin <= 320u);
+    assert(diagnosticsCompact.y + diagnosticsCompact.height + kOverlayTextMargin <= 240u);
+    const auto diagnosticsLarge =
+        EnginePreview::Graphics::Vulkan::CalculateDiagnosticsButtonLayout(1080u, 1920u);
+    assert(diagnosticsLarge.scale == 3u);
+    assert(diagnosticsLarge.x + diagnosticsLarge.width + kOverlayTextMargin <= 1080u);
+    assert(diagnosticsLarge.y + diagnosticsLarge.height + kOverlayTextMargin <= 1920u);
+}
+
+void TestDiagnosticsReport() {
+    namespace Diagnostics = EnginePreview::Platform::Android::Diagnostics;
+    Diagnostics::Snapshot snapshot{};
+    snapshot.renderType = "Vulkan";
+    snapshot.gpuName = "Adreno 750\nTest GPU With A Long Name";
+    snapshot.driverInfo = "512.0.0 API 1.3.280";
+    snapshot.sceneName = "GAME\nSCENE";
+    snapshot.framesPerSecond = 59.94;
+    snapshot.frameMilliseconds = 16.7;
+    snapshot.gpuTiming = true;
+    snapshot.drawCalls = 42;
+    snapshot.estimatedGpuMemoryBytes = 96ull * 1024ull * 1024ull;
+    snapshot.frameCount = 1234;
+
+    const std::string report = Diagnostics::BuildReport(snapshot, 1700000000);
+    assert(report.find("RM DIAGNOSTICS\n") == 0u);
+    assert(report.find("timestamp_unix=1700000000\n") != std::string::npos);
+    assert(report.find("render=Vulkan\n") != std::string::npos);
+    assert(report.find("gpu=Adreno 750 Test GPU With A Long Name\n") != std::string::npos);
+    assert(report.find("driver=512.0.0 API 1.3.280\n") != std::string::npos);
+    assert(report.find("scene=GAME SCENE\n") != std::string::npos);
+    assert(report.find("timing=GPU_TIMESTAMP\n") != std::string::npos);
+    assert(report.find("draw_calls=42\n") != std::string::npos);
+    assert(report.find("frame_count=1234\n") != std::string::npos);
+
+    const std::string overlay = Diagnostics::BuildOverlay(snapshot, true);
+    std::size_t lineCount = 1;
+    std::size_t lineLength = 0;
+    for (const char value : overlay) {
+        if (value == '\n') {
+            assert(lineLength <= EnginePreview::Graphics::Vulkan::kOverlayCharactersPerLine);
+            ++lineCount;
+            lineLength = 0;
+        } else {
+            ++lineLength;
+        }
+    }
+    assert(lineLength <= EnginePreview::Graphics::Vulkan::kOverlayCharactersPerLine);
+    assert(lineCount == 8u);
+    assert(overlay.find("VULKAN") != std::string::npos);
+    assert(overlay.find("G:Adreno 750") != std::string::npos);
+    assert(overlay.find("D:512.0.0 API") != std::string::npos);
+    assert(overlay.find("DRAW 42") != std::string::npos);
+    assert(overlay.find("FILE SAVED") != std::string::npos);
+
+    Diagnostics::Snapshot fallback{};
+    fallback.renderType = "Fallback";
+    fallback.gpuName = "SOFTWARE";
+    fallback.driverInfo = "CPU";
+    fallback.framesPerSecond = std::numeric_limits<double>::quiet_NaN();
+    fallback.frameMilliseconds = std::numeric_limits<double>::infinity();
+    fallback.drawCalls = 0;
+    const std::string fallbackOverlay = Diagnostics::BuildOverlay(fallback, false);
+    assert(fallbackOverlay.find("FALLBACK") != std::string::npos);
+    assert(fallbackOverlay.find("FPS000 000MS") != std::string::npos);
+    assert(fallbackOverlay.find("FILE ERROR") != std::string::npos);
+    assert(Diagnostics::BuildReport(fallback, 0).find("timing=ENGINE_DELTA") !=
+           std::string::npos);
+
+    const char* path = "/tmp/rm-diagnostics-test.txt";
+    std::remove(path);
+    assert(!Diagnostics::SaveReport("", report));
+    assert(Diagnostics::SaveReport(path, report));
+    std::FILE* file = std::fopen(path, "rb");
+    assert(file != nullptr);
+    std::string saved;
+    std::array<char, 256> buffer{};
+    std::size_t read = 0;
+    while ((read = std::fread(buffer.data(), 1u, buffer.size(), file)) > 0u) {
+        saved.append(buffer.data(), read);
+    }
+    assert(std::fclose(file) == 0);
+    assert(saved == report);
+    std::remove(path);
 }
 
 void TestCameraProjectionAndMultipleCameras() {
@@ -1651,6 +1740,7 @@ int main() {
     TestPlanetGeometryAndCoordinates();
     TestTerrainHeightmapsAndLod();
     TestPreviewOverlayLayout();
+    TestDiagnosticsReport();
     TestCameraProjectionAndMultipleCameras();
     TestTouchCameraController();
     TestVehicleSubsystem();

@@ -1,11 +1,13 @@
 #include "Platform/Android/FallbackScreen.h"
 
 #include "Core/Log.h"
+#include "Graphics/Vulkan/OverlayLayout.h"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstdint>
+#include <string>
 
 namespace EnginePreview::Platform::Android {
 namespace {
@@ -163,6 +165,57 @@ void DrawText(ANativeWindow_Buffer& buffer,
     }
 }
 
+void DrawMultilineText(ANativeWindow_Buffer& buffer,
+                       const char* text,
+                       int x,
+                       int y,
+                       int scale,
+                       std::uint8_t red,
+                       std::uint8_t green,
+                       std::uint8_t blue) noexcept {
+    if (text == nullptr) {
+        return;
+    }
+    const char* lineStart = text;
+    int line = 0;
+    for (const char* cursor = text;; ++cursor) {
+        if (*cursor != '\n' && *cursor != '\0') {
+            continue;
+        }
+        const std::size_t length = static_cast<std::size_t>(cursor - lineStart);
+        std::string lineText(lineStart, length);
+        DrawText(buffer, lineText.c_str(), x, y + line * 8 * scale,
+                 scale, red, green, blue);
+        ++line;
+        if (*cursor == '\0') {
+            break;
+        }
+        lineStart = cursor + 1;
+    }
+}
+
+void DrawDiagnosticsButton(ANativeWindow_Buffer& buffer,
+                           bool diagnosticsVisible) noexcept {
+    const auto button = EnginePreview::Graphics::Vulkan::
+        CalculateDiagnosticsButtonLayout(
+            static_cast<std::uint32_t>(buffer.width),
+            static_cast<std::uint32_t>(buffer.height));
+    const int scale = static_cast<int>(button.scale);
+    const int x = static_cast<int>(button.x);
+    const int y = static_cast<int>(button.y);
+    const int width = static_cast<int>(button.width);
+    const int height = static_cast<int>(button.height);
+    for (int row = y; row < y + height; ++row) {
+        for (int column = x; column < x + width; ++column) {
+            PutPixel(buffer, column, row, 20, 34, 52);
+        }
+    }
+    const char* label = diagnosticsVisible ? "HIDE" : "DIAG";
+    const int labelWidth = TextWidth(label, scale);
+    DrawText(buffer, label, x + std::max(0, (width - labelWidth) / 2),
+             y + std::max(0, (height - 7 * scale) / 2), scale, 190, 232, 255);
+}
+
 void DrawCenteredText(ANativeWindow_Buffer& buffer,
                       const char* text,
                       int y,
@@ -179,7 +232,9 @@ void DrawCenteredText(ANativeWindow_Buffer& buffer,
 bool DrawFallbackScreen(ANativeWindow* window,
                         const char* headline,
                         const char* detail,
-                        const Core::Color& background) noexcept {
+                        const Core::Color& background,
+                        const char* diagnosticsText,
+                        bool diagnosticsVisible) noexcept {
     if (window == nullptr) {
         return false;
     }
@@ -204,8 +259,24 @@ bool DrawFallbackScreen(ANativeWindow* window,
     }
 
     Fill(buffer, ToByte(background.red), ToByte(background.green), ToByte(background.blue));
+    DrawDiagnosticsButton(buffer, diagnosticsVisible);
 
     const int scale = std::clamp(std::min(buffer.width / 360, buffer.height / 640), 1, 4);
+    if (diagnosticsVisible) {
+        const auto button = EnginePreview::Graphics::Vulkan::
+            CalculateDiagnosticsButtonLayout(
+                static_cast<std::uint32_t>(buffer.width),
+                static_cast<std::uint32_t>(buffer.height));
+        const int margin = static_cast<int>(EnginePreview::Graphics::Vulkan::
+                                            kOverlayTextMargin);
+        const int diagnosticsY = static_cast<int>(button.y + button.height) + 6 * scale;
+        DrawText(buffer, "DIAGNOSTICS", margin, margin, scale, 225, 232, 244);
+        DrawMultilineText(buffer,
+                          diagnosticsText == nullptr ? "NO DIAGNOSTICS" : diagnosticsText,
+                          margin, diagnosticsY, scale, 190, 232, 255);
+        return ANativeWindow_unlockAndPost(window) == 0;
+    }
+
     const int centerX = buffer.width / 2;
     const int triangleTop = buffer.height * 27 / 100;
     const int triangleBase = buffer.height * 47 / 100;

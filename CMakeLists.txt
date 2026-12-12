@@ -52,6 +52,8 @@ add_library(engine_preview SHARED
     "${CPP_ROOT}/Engine/Lighting/Pbr.cpp"
     "${CPP_ROOT}/Engine/Lighting/SceneLighting.cpp"
     "${CPP_ROOT}/Platform/Android/native/AndroidApp.cpp"
+    "${CPP_ROOT}/Platform/Android/native/AndroidDiagnostics.cpp"
+    "${CPP_ROOT}/Platform/Android/native/AndroidDiagnosticsController.cpp"
     "${CPP_ROOT}/Platform/Android/native/AndroidInput.cpp"
     "${CPP_ROOT}/Platform/Android/native/AndroidOverlay.cpp"
     "${CPP_ROOT}/Platform/Android/native/PreviewScenes.cpp"

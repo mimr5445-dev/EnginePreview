@@ -62,6 +62,31 @@ inline PreviewOverlayLayout CalculatePreviewOverlayLayout(std::uint32_t width,
 
 inline constexpr std::uint32_t kGameActionRows = 5;
 
+struct DiagnosticsButtonLayout final {
+    std::uint32_t scale = 1;
+    std::uint32_t x = 0;
+    std::uint32_t y = kOverlayTextMargin;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+inline DiagnosticsButtonLayout CalculateDiagnosticsButtonLayout(
+    std::uint32_t width, std::uint32_t height) noexcept {
+    const std::uint32_t widthScale = std::clamp(width / 360u, 1u, 3u);
+    const std::uint32_t heightScale = height > 24u
+        ? std::max(1u, (height - 24u) / 140u)
+        : 1u;
+    DiagnosticsButtonLayout layout{};
+    layout.scale = std::min(widthScale, heightScale);
+    layout.width = kOverlayCharactersPerLine * 4u * layout.scale;
+    layout.height = 24u * layout.scale;
+    layout.x = width > layout.width + kOverlayTextMargin
+        ? width - layout.width - kOverlayTextMargin : 0u;
+    layout.y = height > layout.height + kOverlayTextMargin
+        ? kOverlayTextMargin : 0u;
+    return layout;
+}
+
 struct GameActionLayout final {
     std::uint32_t scale = 3;
     std::uint32_t x = kOverlayTextMargin;
