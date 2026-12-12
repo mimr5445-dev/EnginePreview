@@ -51,3 +51,5 @@
 - L-0047 | 2026-12-12T01:36:12Z | M-02 | arena-session-f02587e1 | claim | M-02 | استلام
 - L-0048 | 2026-12-12T01:36:12Z | M-02 | arena-session-f02587e1 | start | M-02 | بدء التنفيذ
 - L-0049 | 2026-12-12T01:39:25Z | M-02 | arena-session-f02587e1 | complete | M-02 | اكتملت، وفُتحت: M-03, M-06
+- L-0050 | 2026-12-12T01:41:47Z | M-03 | arena-session-f02587e1 | claim | M-03 | استلام
+- L-0051 | 2026-12-12T01:41:47Z | M-03 | arena-session-f02587e1 | start | M-03 | بدء التنفيذ
