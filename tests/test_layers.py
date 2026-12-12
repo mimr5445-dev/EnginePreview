@@ -33,6 +33,20 @@ class LayerCheckTest(unittest.TestCase):
         self.assertEqual(set(result.allowances_used),
                          check_layers.TRANSITIONAL_ALLOWANCES)
 
+    def test_vulkan_translation_units_stay_within_module_budget(self):
+        vulkan = ROOT / "app/src/main/cpp/Engine/Render/Vulkan"
+        sources = sorted(vulkan.glob("Vulkan*.cpp"))
+        self.assertGreaterEqual(len(sources), 6)
+        cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        for source in sources:
+            self.assertLessEqual(
+                len(source.read_text(encoding="utf-8").splitlines()), 900,
+                f"{source.name} exceeds the M-04 900-line limit",
+            )
+            self.assertIn(source.name, cmake, f"{source.name} is missing from CMake")
+        internal = vulkan / "VulkanInternal.h"
+        self.assertLessEqual(len(internal.read_text(encoding="utf-8").splitlines()), 900)
+
     def test_engine_cannot_include_platform_or_samples(self):
         self.write("app/src/main/cpp/Engine/Core/BadPlatform.h",
                    '#include "Platform/Android/GameAudio.h"\n')
@@ -51,7 +65,7 @@ class LayerCheckTest(unittest.TestCase):
         self.assertEqual(result.violations[0].target_layer, "android-api")
 
     def test_render_platform_and_samples_reject_new_upward_dependencies(self):
-        self.write("app/src/main/cpp/Graphics/Vulkan/Bad.cpp",
+        self.write("app/src/main/cpp/Engine/Render/Vulkan/Bad.cpp",
                    '#include "Platform/Android/GameAudio.h"\n')
         self.write("app/src/main/cpp/Platform/Android/Bad.cpp",
                    '#include "samples/frontline_command/TacticsGame.h"\n')
