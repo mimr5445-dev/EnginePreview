@@ -49,6 +49,8 @@ add_library(engine_preview SHARED
     "${CPP_ROOT}/Engine/Lighting/SceneLighting.cpp"
     "${CPP_ROOT}/Platform/Android/AndroidApp.cpp"
     "${CPP_ROOT}/Platform/Android/FallbackScreen.cpp"
+    "${CPP_ROOT}/Graphics/ControlPanel.cpp"
+    "${CPP_ROOT}/Graphics/ShadowFrustum.cpp"
     "${CPP_ROOT}/Graphics/Vulkan/VulkanRenderer.cpp"
 )
 

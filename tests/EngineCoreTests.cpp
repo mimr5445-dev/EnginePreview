@@ -20,6 +20,8 @@
 #include "Engine/Vehicle/VehicleFollowCamera.h"
 #include "Engine/Vehicle/VehicleTouchController.h"
 #include "Core/Log.h"
+#include "Graphics/ControlPanel.h"
+#include "Graphics/ShadowFrustum.h"
 #include "Graphics/Vulkan/OverlayLayout.h"
 
 #include <algorithm>
@@ -429,26 +431,40 @@ void TestPreviewOverlayLayout() {
     using EnginePreview::Graphics::Vulkan::kOverlayMaximumLines;
     using EnginePreview::Graphics::Vulkan::kOverlayTextMargin;
 
+    using EnginePreview::Graphics::Vulkan::kOverlaySafeInsetStep;
+
     const auto compact = CalculatePreviewOverlayLayout(320u, 240u);
     assert(compact.scale == 1u);
     assert(compact.controlWidth == 52u);
+    // Safe-area insets keep the stack clear of the status bar and the gesture
+    // bar, so everything must fit above the window height.
+    assert(compact.topInset == kOverlayTextMargin + kOverlaySafeInsetStep * compact.scale);
+    assert(compact.bottomInset == compact.topInset);
     assert(compact.cameraPanelY + compact.cameraPanelHeight + 6u <= compact.materialPanelY);
-    assert(compact.materialPanelY + compact.materialPanelHeight + kOverlayTextMargin <= 240u);
+    assert(compact.materialPanelY + compact.materialPanelHeight + compact.bottomInset <= 240u);
     assert(compact.cameraPanelY > kOverlayTextMargin + kOverlayMaximumLines * 6u * compact.scale);
     assert(compact.cameraPanelHeight == kCameraControlRows * 6u * compact.scale);
     assert(compact.materialPanelHeight == kMaterialControlRows * 6u * compact.scale);
     assert(compact.vehicleControlWidth > 0u);
-    assert(compact.vehicleSteeringLabelX == 176u);
+    // Vehicle pads sit in the right half of the safe area, clear of the panel
+    // column on the left and never off-screen.
+    assert(compact.vehicleSteeringLabelX > 320u / 2u);
+    assert(compact.vehicleSteeringLabelX + compact.vehicleControlWidth <= 320u);
+    assert(compact.vehicleSteeringLabelY >= compact.topInset);
     assert(compact.vehiclePedalLabelY > compact.vehicleSteeringLabelY);
+    assert(compact.vehiclePedalLabelY + compact.vehicleControlWidth <= 240u - compact.bottomInset);
 
     const auto highDensity = CalculatePreviewOverlayLayout(1080u, 1920u);
     assert(highDensity.scale == 3u);
     assert(highDensity.controlWidth == 156u);
     assert(highDensity.cameraPanelY + highDensity.cameraPanelHeight < highDensity.materialPanelY);
     assert(highDensity.materialPanelY + highDensity.materialPanelHeight +
-               kOverlayTextMargin <= 1920u);
+               highDensity.bottomInset <= 1920u);
     assert(highDensity.vehicleControlScale > compact.vehicleControlScale);
     assert(highDensity.vehiclePedalLabelX == highDensity.vehicleSteeringLabelX);
+    assert(highDensity.vehicleSteeringLabelX + highDensity.vehicleControlWidth <= 1080u);
+    assert(highDensity.vehiclePedalLabelY + highDensity.vehicleControlWidth <=
+           1920u - highDensity.bottomInset);
 }
 
 void TestCameraProjectionAndMultipleCameras() {
@@ -848,6 +864,177 @@ void TestVehicleSubsystem() {
 
 }  // namespace
 
+void TestControlPanelLayoutAndHitTesting() {
+    using namespace EnginePreview::Graphics;
+    using EnginePreview::Graphics::Vulkan::CalculatePreviewOverlayLayout;
+
+    const auto layout = CalculatePreviewOverlayLayout(1080u, 1920u);
+
+    // Every label must fit the 13-column panel and every polarity pair must be
+    // split by the same glyph pair, otherwise the touch halves drift apart.
+    for (std::uint32_t row = 0; row < CameraPanelRowCount(); ++row) {
+        const std::string_view label = CameraPanelLabel(row);
+        assert(!label.empty());
+        assert(label.size() <= kControlPanelColumns);
+        std::uint32_t decrease = 0;
+        std::uint32_t increase = 0;
+        if (RowPolarityColumns(label, decrease, increase)) {
+            assert(decrease < increase);
+            assert(increase < label.size());
+            const float split = RowSplitOffsetPixels(label, layout.scale);
+            assert(split > 0.0f);
+            assert(split < static_cast<float>(layout.controlWidth));
+        }
+    }
+
+    for (const ControlPanelScene scene : {ControlPanelScene::Material,
+                                          ControlPanelScene::Earth,
+                                          ControlPanelScene::Terrain,
+                                          ControlPanelScene::Vehicle}) {
+        for (std::uint32_t row = 0; row < ScenePanelRowCount(scene); ++row) {
+            for (const VehiclePanelState vehicle : {VehiclePanelState{true, true},
+                                                    VehiclePanelState{false, false}}) {
+                const std::string_view label = ScenePanelLabel(scene, row, vehicle);
+                assert(!label.empty());
+                assert(label.size() <= kControlPanelColumns);
+            }
+        }
+    }
+
+    // A state toggle must not change the row text width, which would move the
+    // decrease/increase split under the user's finger.
+    for (std::uint32_t row = 0; row < ScenePanelRowCount(ControlPanelScene::Vehicle); ++row) {
+        const std::string_view running = ScenePanelLabel(
+            ControlPanelScene::Vehicle, row, VehiclePanelState{true, true});
+        const std::string_view stopped = ScenePanelLabel(
+            ControlPanelScene::Vehicle, row, VehiclePanelState{false, false});
+        assert(running.size() == stopped.size());
+    }
+
+    // Both state spellings must be reachable, i.e. the toggles are not frozen.
+    bool sawStop = false;
+    bool sawGo = false;
+    bool sawFollow = false;
+    bool sawFrame = false;
+    for (std::uint32_t row = 0; row < ScenePanelRowCount(ControlPanelScene::Vehicle); ++row) {
+        const std::string_view running = ScenePanelLabel(
+            ControlPanelScene::Vehicle, row, VehiclePanelState{true, true});
+        const std::string_view stopped = ScenePanelLabel(
+            ControlPanelScene::Vehicle, row, VehiclePanelState{false, false});
+        sawStop = sawStop || running.find("STOP") != std::string_view::npos;
+        sawGo = sawGo || stopped.find("GO") != std::string_view::npos;
+        sawFollow = sawFollow || running.find("FOLLOW") != std::string_view::npos;
+        sawFrame = sawFrame || stopped.find("FRAME") != std::string_view::npos;
+    }
+    assert(sawStop && sawGo && sawFollow && sawFrame);
+
+    // Row counts must match what the renderer reserves in the layout.
+    assert(CameraPanelRowCount() == EnginePreview::Graphics::Vulkan::kCameraControlRows);
+    assert(ControlPanelRowCount(ControlPanelKind::Camera, ControlPanelScene::Vehicle) ==
+           EnginePreview::Graphics::Vulkan::kCameraControlRows);
+    assert(ControlPanelRowCount(ControlPanelKind::Material, ControlPanelScene::Vehicle) ==
+           EnginePreview::Graphics::Vulkan::kMaterialControlRows);
+
+    // Geometry facts of the stacked panels at scale 3.
+    const float panelRight = static_cast<float>(layout.controlWidth);
+    const float insideX = panelRight - 6.0f;
+    const float cameraY = static_cast<float>(layout.cameraPanelY) +
+                          static_cast<float>(layout.cameraPanelHeight) * 0.5f;
+    const float materialY = static_cast<float>(layout.materialPanelY) +
+                            static_cast<float>(layout.materialPanelHeight) * 0.5f;
+
+    const auto cameraHit = HitControlPanel(layout, ControlPanelScene::Material,
+                                           VehiclePanelState{}, insideX, cameraY);
+    assert(cameraHit.panel == ControlPanelKind::Camera);
+
+    const auto materialHit = HitControlPanel(layout, ControlPanelScene::Material,
+                                             VehiclePanelState{}, insideX, materialY);
+    assert(materialHit.panel == ControlPanelKind::Material);
+
+    // Outside the panel column there is no control: the rest of the screen
+    // belongs to the camera/vehicle gestures.
+    assert(!HitControlPanel(layout, ControlPanelScene::Material, VehiclePanelState{},
+                            panelRight + 40.0f, cameraY).IsValid());
+    assert(!HitControlPanel(layout, ControlPanelScene::Material, VehiclePanelState{},
+                            4.0f, cameraY).IsValid());
+
+    // Nothing above the HUD safe area is tappable, otherwise the status bar
+    // swallows (or the player accidentally triggers) a panel row.
+    assert(!HitControlPanel(layout, ControlPanelScene::Material, VehiclePanelState{},
+                            insideX, static_cast<float>(layout.topInset) - 1.0f).IsValid());
+    // Nothing below the material panel is tappable either.
+    assert(!HitControlPanel(layout, ControlPanelScene::Material, VehiclePanelState{},
+                            insideX,
+                            static_cast<float>(layout.materialPanelY +
+                                               layout.materialPanelHeight) + 2.0f).IsValid());
+
+    // Left/right halves must both be reachable for a polarity row.
+    const float firstRowY = static_cast<float>(layout.cameraPanelY) + 2.0f;
+    const std::string_view firstLabel = CameraPanelLabel(0);
+    std::uint32_t decrease = 0;
+    std::uint32_t increase = 0;
+    assert(RowPolarityColumns(firstLabel, decrease, increase));
+    const float split = static_cast<float>(layout.cameraPanelY) +
+                        RowSplitOffsetPixels(firstLabel, layout.scale);
+    assert(split > firstRowY);
+    const float rowCenterY = static_cast<float>(layout.cameraPanelY) +
+                             static_cast<float>(layout.cameraPanelHeight) *
+                                 (0.5f / static_cast<float>(CameraPanelRowCount()));
+    const auto leftHalf = HitControlPanel(layout, ControlPanelScene::Material,
+                                          VehiclePanelState{}, insideX * 0.25f, rowCenterY);
+    const auto rightHalf = HitControlPanel(layout, ControlPanelScene::Material,
+                                           VehiclePanelState{}, insideX, rowCenterY);
+    assert(leftHalf.IsValid() && rightHalf.IsValid());
+    assert(!leftHalf.rightHalf);
+    assert(rightHalf.rightHalf);
+}
+
+void TestShadowFrustumCoverage() {
+    using namespace EnginePreview::Graphics;
+    using EnginePreview::EngineCore::Math::Vector3;
+    using EnginePreview::EngineCore::Geometry::BoundingBox;
+
+    BoundingBox bounds{};
+    bounds.minimum = {-24.0f, 0.0f, -60.0f};
+    bounds.maximum = {24.0f, 2.0f, 60.0f};
+    bounds.valid = true;
+
+    for (const Vector3 light : {Vector3{0.32f, -1.0f, -0.42f},
+                                Vector3{0.0f, -1.0f, 0.0f},
+                                Vector3{-0.7f, -0.5f, 0.9f}}) {
+        const ShadowFrustum frustum = ComputeShadowFrustum(light, bounds, 1024u);
+        assert(frustum.valid);
+        assert(frustum.farPlane > frustum.nearPlane);
+        assert(frustum.eyeDistance > 0.0f);
+        assert(frustum.farPlane > frustum.eyeDistance);
+        assert(frustum.halfExtentX > 0.0f && frustum.halfExtentY > 0.0f);
+
+        const auto viewProjection = ShadowViewProjection(light, frustum, 1024u);
+        // Every corner of the world bounds must land inside the clip cube,
+        // otherwise geometry is silently unshadowed.
+        for (int corner = 0; corner < 8; ++corner) {
+            const Vector3 point{
+                (corner & 1) ? bounds.maximum.x : bounds.minimum.x,
+                (corner & 2) ? bounds.maximum.y : bounds.minimum.y,
+                (corner & 4) ? bounds.maximum.z : bounds.minimum.z};
+            const auto projected = viewProjection.TransformPoint(point);
+            assert(projected.x >= -1.0001f && projected.x <= 1.0001f);
+            assert(projected.y >= -1.0001f && projected.y <= 1.0001f);
+            assert(projected.z >= -0.0001f && projected.z <= 1.0001f);
+        }
+    }
+
+    // Degenerate scenes still produce a usable frustum instead of NaNs.
+    BoundingBox empty{};
+    empty.minimum = {0.0f, 0.0f, 0.0f};
+    empty.maximum = {0.0f, 0.0f, 0.0f};
+    empty.valid = true;
+    const ShadowFrustum fallback = ComputeShadowFrustum({0.0f, -1.0f, 0.0f}, empty, 1024u);
+    assert(fallback.valid);
+    assert(fallback.halfExtentX >= kShadowFrustumMinimumHalfExtent);
+    assert(fallback.halfExtentY >= kShadowFrustumMinimumHalfExtent);
+}
+
 int main() {
     using namespace EnginePreview::EngineCore;
 
@@ -856,6 +1043,8 @@ int main() {
     TestPlanetGeometryAndCoordinates();
     TestTerrainHeightmapsAndLod();
     TestPreviewOverlayLayout();
+    TestControlPanelLayoutAndHitTesting();
+    TestShadowFrustumCoverage();
     TestCameraProjectionAndMultipleCameras();
     TestTouchCameraController();
     TestVehicleSubsystem();

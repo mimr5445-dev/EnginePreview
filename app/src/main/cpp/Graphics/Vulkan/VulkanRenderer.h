@@ -15,6 +15,8 @@
 #include "Engine/Geometry/Mesh.h"
 #include "Engine/Geometry/Texture2D.h"
 #include "Engine/Scene/Scene.h"
+#include "Graphics/ControlPanel.h"
+#include "Graphics/ShadowFrustum.h"
 
 namespace EnginePreview::Graphics {
 
@@ -40,6 +42,9 @@ public:
         std::string_view actionPanelText{};
         std::string_view vehicleSteeringText{};
         std::string_view vehiclePedalText{};
+        // Which scene's panel table to draw when actionPanelText is empty.
+        ControlPanelScene panelScene = ControlPanelScene::Material;
+        VehiclePanelState vehiclePanel{};
     };
 
     explicit VulkanRenderer(Core::RenderSettings settings = {});
@@ -75,6 +80,7 @@ private:
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        std::uint32_t mipLevels = 1;
     };
 
     struct GpuMaterial final {
@@ -100,6 +106,8 @@ private:
         const std::unordered_map<EnginePreview::EngineCore::Geometry::MeshId, GpuMesh>*
             gpuMeshes = nullptr;
         EnginePreview::EngineCore::Geometry::MeshId lastBoundMesh = 0;
+        // false = opaque pass (atmosphere skipped), true = transparent pass.
+        bool transparentPass = false;
     };
 
     struct ShadowDrawContext final {
@@ -109,6 +117,8 @@ private:
         const std::unordered_map<EnginePreview::EngineCore::Geometry::MeshId, GpuMesh>*
             gpuMeshes = nullptr;
         EnginePreview::EngineCore::Geometry::MeshId lastBoundMesh = 0;
+        // false = opaque pass (atmosphere skipped), true = transparent pass.
+        bool transparentPass = false;
     };
 
     bool CreateInstance(std::string& error);
@@ -116,6 +126,7 @@ private:
     bool SelectPhysicalDevice(std::string& error);
     bool CreateLogicalDevice(std::string& error);
     bool CreateCommandPool(std::string& error);
+    void QuerySamplerCapabilities() noexcept;
     void CreateTimestampResources() noexcept;
     void UpdateTimestampMetrics() noexcept;
     void DestroyTimestampResources() noexcept;
@@ -127,6 +138,10 @@ private:
     bool CreateRenderPass(std::string& error);
     bool CreateGraphicsPipeline(std::string& error);
     bool CreateMeshPipeline(std::string& error);
+    // The single mesh pipeline shared the depth test/write state, so the
+    // atmosphere shell drew depth-tested and opaque. A second pipeline with
+    // depth writes disabled and no culling draws it last, blended.
+    bool CreateTransparentPipeline(std::string& error);
     bool CreateFramebuffers(std::string& error);
     bool CreateCommandBuffers(std::string& error);
     bool CreateSyncObjects(std::string& error);
@@ -134,11 +149,23 @@ private:
                               std::string& error);
     bool EnsureTexture(const EnginePreview::EngineCore::Geometry::TexturePtr& texture,
                        std::string& error);
+    // Uploads several not-yet-resident textures through one command buffer and
+    // one queue fence, so switching scene/LOD does not stall once per texture.
+    bool UploadPendingTextures(const std::vector<EnginePreview::EngineCore::Geometry::TexturePtr>& textures,
+                               std::string& error);
+    static std::uint32_t MipLevelCount(std::uint32_t width, std::uint32_t height) noexcept;
+    void RefreshShadowFrustum(const EnginePreview::EngineCore::Scene::Scene& scene) noexcept;
     bool EnsureMaterial(const EnginePreview::EngineCore::Geometry::MaterialPtr& material,
                         const EnginePreview::EngineCore::Geometry::TexturePtr& environmentTexture,
                         std::string& error);
+    // Uploads CPU mesh data through a device-local buffer filled by a staging
+    // copy. Uses one reusable staging command buffer + fence instead of
+    // mapping DEVICE_LOCAL|HOST_VISIBLE memory, which most mobile drivers do
+    // not expose and which makes the data uncached for the GPU.
     bool UploadMesh(const EnginePreview::EngineCore::Geometry::MeshPtr& mesh,
                     std::string& error);
+    bool EnsureUploadCommandBuffer(std::string& error);
+    void DestroyUploadResources() noexcept;
     bool UpdateSceneUniforms(const EnginePreview::EngineCore::Scene::Scene& scene,
                              std::string& error);
     bool RecordCommandBuffer(VkCommandBuffer commandBuffer,
@@ -189,6 +216,8 @@ private:
     VkPipeline graphicsPipeline_ = VK_NULL_HANDLE;
     VkPipelineLayout meshPipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline meshPipeline_ = VK_NULL_HANDLE;
+    VkPipeline transparentPipeline_ = VK_NULL_HANDLE;
+    VkPipelineLayout transparentPipelineLayout_ = VK_NULL_HANDLE;
     std::unordered_map<EnginePreview::EngineCore::Geometry::MeshId, GpuMesh> gpuMeshes_;
     std::unordered_map<EnginePreview::EngineCore::Geometry::TextureId, GpuTexture> gpuTextures_;
     std::unordered_map<const EnginePreview::EngineCore::Geometry::Material*, GpuMaterial> gpuMaterials_;
@@ -206,6 +235,14 @@ private:
     VkDescriptorSet globalDescriptorSet_ = VK_NULL_HANDLE;
     VkSampler textureSampler_ = VK_NULL_HANDLE;
     VkSampler shadowSampler_ = VK_NULL_HANDLE;
+    bool samplerAnisotropyEnabled_ = false;
+    float maxSamplerAnisotropy_ = 1.0f;
+    ShadowFrustum shadowFrustum_{};
+    EnginePreview::EngineCore::Scene::SceneId shadowFrustumSceneId_ = 0;
+    std::vector<EnginePreview::EngineCore::Geometry::TexturePtr> pendingTextures_;
+    VkCommandPool uploadCommandPool_ = VK_NULL_HANDLE;
+    VkCommandBuffer uploadCommandBuffer_ = VK_NULL_HANDLE;
+    VkFence uploadFence_ = VK_NULL_HANDLE;
     EnginePreview::EngineCore::Geometry::TexturePtr defaultBaseColorTexture_{};
     EnginePreview::EngineCore::Geometry::TexturePtr defaultNormalTexture_{};
     EnginePreview::EngineCore::Geometry::TexturePtr defaultMetallicRoughnessTexture_{};

@@ -4,6 +4,8 @@
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/SceneGraph.h"
 
+#include "Engine/Geometry/Mesh.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -52,6 +54,11 @@ public:
     }
     std::size_t ActiveCameraIndex() const noexcept { return activeCameraIndex_; }
     std::size_t CameraCount() const noexcept { return cameraCount_; }
+
+    // World-space bounds of every active, renderable (non-atmosphere) object.
+    // The renderer derives its directional shadow frustum from this so shadowed
+    // geometry stays covered no matter how far it travels from the origin.
+    Geometry::BoundingBox RenderBounds() const noexcept;
 
     Lighting::SceneLighting& Lights() noexcept { return lighting_; }
     const Lighting::SceneLighting& Lights() const noexcept { return lighting_; }

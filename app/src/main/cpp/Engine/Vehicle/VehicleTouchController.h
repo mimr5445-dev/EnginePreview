@@ -22,6 +22,9 @@ struct VehicleTouchLayout final {
     VehicleTouchRect throttle{};
 
     static VehicleTouchLayout ForViewport(float width, float height) noexcept;
+    // Variant that reserves `bottomInset` pixels for the system navigation bar.
+    static VehicleTouchLayout ForViewport(float width, float height,
+                                          float bottomInset) noexcept;
 };
 
 // Allocation-free multi-pointer mapping for the on-screen steering pad and

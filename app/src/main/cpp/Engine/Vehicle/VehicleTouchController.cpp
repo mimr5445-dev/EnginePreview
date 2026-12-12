@@ -23,16 +23,24 @@ bool VehicleTouchRect::Contains(float x, float y) const noexcept {
 }
 
 VehicleTouchLayout VehicleTouchLayout::ForViewport(float width, float height) noexcept {
+    return ForViewport(width, height, 0.0f);
+}
+
+VehicleTouchLayout VehicleTouchLayout::ForViewport(float width, float height,
+                                                   float bottomInset) noexcept {
     VehicleTouchLayout layout{};
     if (!IsFinite(width) || !IsFinite(height) || width <= 0.0f || height <= 0.0f) {
         return layout;
     }
+    const float inset = IsFinite(bottomInset) && bottomInset > 0.0f
+        ? std::min(bottomInset, height * 0.2f) : 0.0f;
+    const float usableHeight = height - inset;
     const float left = width * 0.55f;
     const float right = width * 0.975f;
-    const float steeringTop = height * 0.62f;
-    const float steeringBottom = height * 0.79f;
-    const float pedalTop = height * 0.81f;
-    const float pedalBottom = height * 0.975f;
+    const float steeringTop = usableHeight * 0.62f;
+    const float steeringBottom = usableHeight * 0.79f;
+    const float pedalTop = usableHeight * 0.81f;
+    const float pedalBottom = usableHeight * 0.975f;
     const float split = (left + right) * 0.5f;
     layout.steering = {left, steeringTop, right, steeringBottom};
     layout.brake = {left, pedalTop, split, pedalBottom};

@@ -31,4 +31,30 @@ android {
             version '3.22.1'
         }
     }
+
+    buildTypes {
+        // The project previously had no release block at all, so no Release
+        // APK could be assembled or signed.
+        debug {
+            // Keep the documented package id (com.enginepreview) for adb
+            // install/launch commands.
+            debuggable true
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
+                          'proguard-rules.pro'
+            // Native code carries no Java surface for R8 to shrink; disabling
+            // minification keeps the packaged .so files untouched.
+            ndk {
+                debugSymbolLevel 'FULL'
+            }
+        }
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
 }

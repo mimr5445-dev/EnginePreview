@@ -14,6 +14,7 @@
 #include "Engine/Vehicle/Vehicle.h"
 #include "Engine/Vehicle/VehicleFollowCamera.h"
 #include "Engine/Vehicle/VehicleTouchController.h"
+#include "Graphics/ControlPanel.h"
 #include "Graphics/Vulkan/OverlayLayout.h"
 #include "Graphics/Vulkan/VulkanRenderer.h"
 #include "Platform/Android/FallbackScreen.h"
@@ -115,6 +116,7 @@ struct ActivityState {
     std::chrono::steady_clock::time_point nextMetricsLog{};
     std::string fallbackHeadline = "VULKAN UNAVAILABLE";
     std::string fallbackDetail = "CHECK DEVICE SUPPORT";
+    std::string fallbackStatus{};
 };
 
 int AndroidPriority(LogLevel level) noexcept {
@@ -148,22 +150,35 @@ bool HasDrawableSurface(const android_app* app) {
 void SetFallback(ActivityState& state, const char* headline, const char* detail) {
     state.fallbackHeadline = headline;
     state.fallbackDetail = detail;
+    state.fallbackStatus.clear();
     state.fallbackDirty = true;
 }
 
-enum class ControlPanelKind : std::uint8_t {
-    None,
-    Camera,
-    Material,
-};
+using EnginePreview::Graphics::ControlPanelHit;
+using EnginePreview::Graphics::ControlPanelKind;
+using EnginePreview::Graphics::ControlPanelScene;
+using EnginePreview::Graphics::VehiclePanelState;
 
-struct ControlPanelHit final {
-    ControlPanelKind panel = ControlPanelKind::None;
-    std::uint32_t row = 0;
-    bool rightHalf = false;
-};
+ControlPanelScene PanelSceneFor(std::size_t sceneIndex) noexcept {
+    switch (sceneIndex) {
+        case kEarthPreviewScene: return ControlPanelScene::Earth;
+        case kTerrainPreviewScene: return ControlPanelScene::Terrain;
+        case kVehiclePreviewScene: return ControlPanelScene::Vehicle;
+        case kMaterialPreviewScene: return ControlPanelScene::Material;
+        default: return ControlPanelScene::Material;
+    }
+}
 
-ControlPanelHit HitControlPanel(const android_app* app, float x, float y) noexcept {
+VehiclePanelState CurrentVehiclePanelState(const ActivityState& state) noexcept {
+    return {
+        state.vehicle.Lifecycle() ==
+            EnginePreview::EngineCore::VehicleSystem::VehicleLifecycle::Running,
+        state.vehicleFollowCamera.IsEnabled(),
+    };
+}
+
+ControlPanelHit HitControlPanel(const android_app* app, const ActivityState& state,
+                                float x, float y) noexcept {
     if (app == nullptr || app->window == nullptr || !std::isfinite(x) || !std::isfinite(y)) {
         return {};
     }
@@ -174,30 +189,14 @@ ControlPanelHit HitControlPanel(const android_app* app, float x, float y) noexce
     }
     const auto layout = EnginePreview::Graphics::Vulkan::CalculatePreviewOverlayLayout(
         static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
-    const float left = static_cast<float>(EnginePreview::Graphics::Vulkan::kOverlayTextMargin);
-    const float right = left + static_cast<float>(layout.controlWidth);
-    if (x < left || x >= right) {
-        return {};
-    }
-    const float rowHeight = static_cast<float>(6u * layout.scale);
-    const bool rightHalf = x >= left + static_cast<float>(layout.controlWidth) * 0.5f;
-    if (y >= static_cast<float>(layout.cameraPanelY) &&
-        y < static_cast<float>(layout.cameraPanelY + layout.cameraPanelHeight)) {
-        return {ControlPanelKind::Camera,
-                static_cast<std::uint32_t>((y - static_cast<float>(layout.cameraPanelY)) / rowHeight),
-                rightHalf};
-    }
-    if (y >= static_cast<float>(layout.materialPanelY) &&
-        y < static_cast<float>(layout.materialPanelY + layout.materialPanelHeight)) {
-        return {ControlPanelKind::Material,
-                static_cast<std::uint32_t>((y - static_cast<float>(layout.materialPanelY)) / rowHeight),
-                rightHalf};
-    }
-    return {};
+    return EnginePreview::Graphics::HitControlPanel(
+        layout, PanelSceneFor(state.activePreviewSceneIndex),
+        CurrentVehiclePanelState(state), x, y);
 }
 
-bool IsControlPanelPoint(const android_app* app, float x, float y) noexcept {
-    return HitControlPanel(app, x, y).panel != ControlPanelKind::None;
+bool IsControlPanelPoint(const android_app* app, const ActivityState& state,
+                         float x, float y) noexcept {
+    return HitControlPanel(app, state, x, y).IsValid();
 }
 
 std::array<MaterialPtr, 3>& ActiveMaterials(ActivityState& state) noexcept {
@@ -348,8 +347,8 @@ void ResetPreviewView(ActivityState& state) noexcept {
 
 void ApplyControlPanelTap(ActivityState& state, const android_app* app,
                           float x, float y) noexcept {
-    const ControlPanelHit hit = HitControlPanel(app, x, y);
-    if (hit.panel == ControlPanelKind::None) {
+    const ControlPanelHit hit = HitControlPanel(app, state, x, y);
+    if (!hit.IsValid()) {
         return;
     }
     const bool increase = hit.rightHalf;
@@ -480,10 +479,12 @@ void ApplyControlPanelTap(ActivityState& state, const android_app* app,
             state.cameraTouchController.AdjustMovementSpeed(increase ? 0.5f : -0.5f);
             break;
         case 6u:
-            if (increase) {
-                ResetPreviewView(state);
-            } else {
+            // Row label is "FOCUS RESET": the left half resets the view, the
+            // right half focuses the selected object.
+            if (hit.rightHalf) {
                 FocusSelectedPreviewObject(state);
+            } else {
+                ResetPreviewView(state);
             }
             break;
         default:
@@ -1007,8 +1008,15 @@ void UpdateVehicleTouchViewport(ActivityState& state, const android_app* app) no
     const std::int32_t width = ANativeWindow_getWidth(app->window);
     const std::int32_t height = ANativeWindow_getHeight(app->window);
     if (width > 0 && height > 0) {
-        state.vehicleTouchController.SetViewport(static_cast<float>(width),
-                                                  static_cast<float>(height));
+        // Keep the pads clear of the navigation bar and on the right half,
+        // matching what the overlay actually says.
+        const auto layout = EnginePreview::Graphics::Vulkan::CalculatePreviewOverlayLayout(
+            static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
+        const EnginePreview::EngineCore::VehicleSystem::VehicleTouchLayout pads =
+            EnginePreview::EngineCore::VehicleSystem::VehicleTouchLayout::ForViewport(
+                static_cast<float>(width), static_cast<float>(height),
+                static_cast<float>(layout.bottomInset));
+        state.vehicleTouchController.SetLayout(pads);
     }
 }
 
@@ -1114,7 +1122,7 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
                 SyncVehicleTouchInput(*state);
                 return 1;
             }
-            if (IsControlPanelPoint(app, x, y)) {
+            if (IsControlPanelPoint(app, *state, x, y)) {
                 state->controlPanelPointerId = pointerId;
                 return 1;
             }
@@ -1128,7 +1136,20 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
         }
 
         case AMOTION_EVENT_ACTION_POINTER_DOWN: {
+            // The panel is a tap target, not a gesture surface: extra pointers
+            // keep driving the camera/vehicle instead of being swallowed.
             if (state->controlPanelPointerId >= 0) {
+                const std::size_t extraIndex = static_cast<std::size_t>(
+                    (rawAction & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
+                    AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+                if (extraIndex < pointerCount) {
+                    const std::int32_t extraId = AMotionEvent_getPointerId(event, extraIndex);
+                    if (state->previewScene != nullptr) {
+                        state->cameraTouchController.PointerDown(
+                            extraId, {AMotionEvent_getX(event, extraIndex),
+                                      AMotionEvent_getY(event, extraIndex)});
+                    }
+                }
                 return 1;
             }
             const std::size_t pointerIndex = static_cast<std::size_t>(
@@ -1154,13 +1175,15 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
         }
 
         case AMOTION_EVENT_ACTION_MOVE: {
-            if (state->controlPanelPointerId >= 0) {
-                return 1;
-            }
+            // Previously any finger resting on a panel suppressed every other
+            // pointer, so holding the panel edge froze orbit and throttle.
             bool handled = false;
             bool vehiclePointerHandled = false;
             for (std::size_t index = 0; index < pointerCount; ++index) {
                 const std::int32_t pointerId = AMotionEvent_getPointerId(event, index);
+                if (pointerId == state->controlPanelPointerId) {
+                    continue;  // Panel taps resolve on ACTION_UP.
+                }
                 const EnginePreview::EngineCore::Math::Vector2 position{
                     AMotionEvent_getX(event, index), AMotionEvent_getY(event, index)};
                 if (state->activePreviewSceneIndex == kVehiclePreviewScene &&
@@ -1347,27 +1370,6 @@ void OnAppCommand(android_app* app, std::int32_t command) {
     }
 }
 
-std::string_view BuildActionPanelText(const ActivityState& state,
-                                      std::array<char, 128>& buffer) {
-    if (state.activePreviewSceneIndex != kVehiclePreviewScene) {
-        return {};
-    }
-    const char* const lifecycle = state.vehicle.Lifecycle() ==
-        EnginePreview::EngineCore::VehicleSystem::VehicleLifecycle::Running
-        ? "STOP / START" : "START / STOP";
-    const char* const follow = state.vehicleFollowCamera.IsEnabled() ? "FOLLOW ON" : "FOLLOW OFF";
-    const char* const lod = state.vehicleLodOverride == 0 ? "LOD HIGH" : "LOD AUTO";
-    constexpr std::string_view panelText =
-        "MODE WHEE/TRK\n";
-    const int length = std::snprintf(buffer.data(), buffer.size(),
-        "%.*s%s\nRESET VEHICLE\n%s\n%s",
-        static_cast<int>(panelText.size()), panelText.data(), lifecycle, follow, lod);
-    if (length <= 0) {
-        return {};
-    }
-    return {buffer.data(), std::min(static_cast<std::size_t>(length), buffer.size() - 1u)};
-}
-
 std::string_view BuildOverlayText(const ActivityState& state,
                                   const EngineStatistics& statistics,
                                   bool isTouchDown,
@@ -1480,9 +1482,12 @@ void RefreshFallbackStatistics(ActivityState& state) {
     const EngineStatistics& statistics = state.engine.Statistics();
     const int framesPerSecond = std::clamp(static_cast<int>(statistics.framesPerSecond + 0.5), 0, 999);
     const double deltaMilliseconds = std::clamp(statistics.deltaSeconds * 1000.0, 0.0, 9999.9);
-    std::array<char, 48> detail{};
-    std::snprintf(detail.data(), detail.size(), "FPS %03d DT %05.1fMS", framesPerSecond, deltaMilliseconds);
-    state.fallbackDetail = detail.data();
+    std::array<char, 48> statisticsText{};
+    std::snprintf(statisticsText.data(), statisticsText.size(), "FPS %03d DT %05.1fMS",
+                  framesPerSecond, deltaMilliseconds);
+    // The refresh only owns the lower status line; the diagnostic reason is a
+    // separate field so it is never overwritten by timing output.
+    state.fallbackStatus = statisticsText.data();
 }
 
 }  // namespace
@@ -1563,11 +1568,12 @@ void RunAndroidApp(android_app* app) {
                                                                state.engine.Statistics(),
                                                                state.engine.GetInput().IsTouchDown(),
                                                                overlayBuffer);
-            std::array<char, 128> actionPanelBuffer{};
             Graphics::VulkanRenderer::OverlayControls overlayControls{};
-            overlayControls.actionPanelText = BuildActionPanelText(state, actionPanelBuffer);
+            overlayControls.panelScene = PanelSceneFor(state.activePreviewSceneIndex);
+            overlayControls.vehiclePanel = CurrentVehiclePanelState(state);
             if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
-                overlayControls.vehicleSteeringText = "STEER L/R";
+                // The pads live on the right half of the screen.
+                overlayControls.vehicleSteeringText = "STEER R";
                 overlayControls.vehiclePedalText = "BRAKE / GO";
             }
             std::string error;
@@ -1612,7 +1618,14 @@ void RunAndroidApp(android_app* app) {
             const auto now = std::chrono::steady_clock::now();
             if (state.fallbackDirty || now >= state.nextFallbackRefresh) {
                 RefreshFallbackStatistics(state);
-                DrawFallbackScreen(app->window, state.fallbackHeadline.c_str(),
+                // The cause stays on its own line; timing is appended to the
+                // headline so refreshing statistics can never hide the reason.
+                std::string headline = state.fallbackHeadline;
+                if (!state.fallbackStatus.empty()) {
+                    headline.append(" ");
+                    headline.append(state.fallbackStatus);
+                }
+                DrawFallbackScreen(app->window, headline.c_str(),
                                    state.fallbackDetail.c_str(), state.renderSettings.background);
                 state.fallbackDirty = false;
                 state.nextFallbackRefresh = now + std::chrono::milliseconds(500);

@@ -8,16 +8,17 @@
     <application
         android:allowBackup="false"
         android:hasCode="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="Engine Preview"
-        android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:supportsRtl="false"
+        android:theme="@style/Theme.EnginePreview">
         <activity
             android:name="android.app.NativeActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|density|uiMode"
             android:exported="true"
             android:label="Engine Preview"
             android:screenOrientation="unspecified"
-            android:theme="@android:style/Theme.Material.NoActionBar">
+            android:theme="@style/Theme.EnginePreview">
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="engine_preview" />

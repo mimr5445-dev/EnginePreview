@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- NativeActivity draws everything itself; the theme only controls the
+         system window background to avoid a white flash on launch. -->
+    <style name="Theme.EnginePreview" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/engine_preview_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="28">shortEdges</item>
+    </style>
+</resources>

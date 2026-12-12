@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="engine_preview_background">#FF060912</color>
+    <color name="engine_preview_accent">#FF3FB4E0</color>
+</resources>

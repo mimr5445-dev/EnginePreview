@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Minimal vector placeholder so the launcher no longer shows the default
+     Android icon. Replace with final brand art before release. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FF3FB4E0"
+        android:pathData="M54,26 L82,80 L26,80 Z" />
+    <path
+        android:fillColor="#FFEDF3FA"
+        android:pathData="M54,42 L68,66 L40,66 Z" />
+</vector>
