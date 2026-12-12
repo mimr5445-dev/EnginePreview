@@ -82,3 +82,4 @@
 - L-0078 | 2026-12-12T04:18:30Z | T-035 | arena-session-f02587e1 | claim | T-035 | استلام
 - L-0079 | 2026-12-12T04:18:33Z | T-035 | arena-session-f02587e1 | start | T-035 | بدء التنفيذ
 - L-0080 | 2026-12-12T04:35:16Z | T-035 | arena-session-f02587e1 | complete | T-035 | اكتملت
+- L-0081 | 2026-12-12T04:35:23Z | T-035 | arena-session-f02587e1 | ship | T-035 | تجهيز دمج تلقائي PR https://github.com/mimr5445-dev/RM/pull/25 بعد نجاح الفحوص
