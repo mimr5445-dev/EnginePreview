@@ -10,6 +10,77 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(CPP_ROOT "${CMAKE_CURRENT_LIST_DIR}/app/src/main/cpp")
+
+# GLSL is the source of truth.  SPIR-V headers are generated into the build
+# tree, never copied from a manually maintained bytecode blob.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(SHADER_SOURCE_DIR "${CPP_ROOT}/Engine/Render/Vulkan/Shaders")
+set(SHADER_GENERATED_ROOT "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders")
+set(SHADER_GENERATED_INCLUDE "${SHADER_GENERATED_ROOT}/GeneratedShaders")
+set(SHADER_GENERATOR "${CMAKE_CURRENT_LIST_DIR}/tools/compile_shaders.py")
+
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    set(ANDROID_SHADER_HOST_TAG "linux-x86_64")
+elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    set(ANDROID_SHADER_HOST_TAG "darwin-x86_64")
+elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
+    set(ANDROID_SHADER_HOST_TAG "windows-x86_64")
+else()
+    set(ANDROID_SHADER_HOST_TAG "")
+endif()
+
+find_program(GLSLC_EXECUTABLE
+    NAMES glslc
+    HINTS
+        "${CMAKE_ANDROID_NDK}/shader-tools/${ANDROID_SHADER_HOST_TAG}"
+        "${ANDROID_NDK}/shader-tools/${ANDROID_SHADER_HOST_TAG}"
+        "$ENV{ANDROID_NDK_ROOT}/shader-tools/${ANDROID_SHADER_HOST_TAG}"
+        "$ENV{VULKAN_SDK}/bin"
+)
+find_program(GLSLANG_VALIDATOR_EXECUTABLE NAMES glslangValidator)
+if(GLSLC_EXECUTABLE)
+    set(RM_SHADER_COMPILER "${GLSLC_EXECUTABLE}")
+    set(RM_SHADER_COMPILER_KIND "glslc")
+elseif(GLSLANG_VALIDATOR_EXECUTABLE)
+    set(RM_SHADER_COMPILER "${GLSLANG_VALIDATOR_EXECUTABLE}")
+    set(RM_SHADER_COMPILER_KIND "glslangValidator")
+else()
+    message(FATAL_ERROR
+        "No GLSL compiler found. The Android NDK supplies glslc under "
+        "shader-tools/${ANDROID_SHADER_HOST_TAG}; alternatively install "
+        "glslc or glslangValidator and put it on PATH.")
+endif()
+
+set(RM_SHADER_HEADERS
+    "${SHADER_GENERATED_INCLUDE}/MeshShaders.h"
+    "${SHADER_GENERATED_INCLUDE}/ParticleShaders.h"
+    "${SHADER_GENERATED_INCLUDE}/ShadowShaders.h"
+    "${SHADER_GENERATED_INCLUDE}/TriangleShaders.h"
+)
+set(RM_SHADER_SOURCES
+    "${SHADER_SOURCE_DIR}/mesh.vert"
+    "${SHADER_SOURCE_DIR}/mesh.frag"
+    "${SHADER_SOURCE_DIR}/particle.vert"
+    "${SHADER_SOURCE_DIR}/particle.frag"
+    "${SHADER_SOURCE_DIR}/particle.comp"
+    "${SHADER_SOURCE_DIR}/shadow.vert"
+    "${SHADER_SOURCE_DIR}/triangle.vert"
+    "${SHADER_SOURCE_DIR}/triangle.frag"
+)
+add_custom_command(
+    OUTPUT ${RM_SHADER_HEADERS}
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADER_GENERATED_INCLUDE}"
+    COMMAND "${Python3_EXECUTABLE}" "${SHADER_GENERATOR}"
+        --source-dir "${SHADER_SOURCE_DIR}"
+        --output-dir "${SHADER_GENERATED_INCLUDE}"
+        --compiler "${RM_SHADER_COMPILER}"
+        --compiler-kind "${RM_SHADER_COMPILER_KIND}"
+    DEPENDS ${RM_SHADER_SOURCES} "${SHADER_GENERATOR}"
+    COMMENT "Compiling GLSL shaders to SPIR-V headers"
+    VERBATIM
+)
+add_custom_target(engine_shaders DEPENDS ${RM_SHADER_HEADERS})
+
 if(CMAKE_ANDROID_NDK)
     set(ANDROID_NDK_ROOT "${CMAKE_ANDROID_NDK}")
 elseif(ANDROID_NDK)
@@ -71,10 +142,12 @@ add_library(engine_preview SHARED
 )
 
 target_include_directories(engine_preview PRIVATE
+    "${SHADER_GENERATED_ROOT}"
     "${CMAKE_CURRENT_LIST_DIR}"
     "${CPP_ROOT}"
     "${NATIVE_APP_GLUE_DIR}"
 )
+add_dependencies(engine_preview engine_shaders)
 target_compile_definitions(engine_preview PRIVATE VK_USE_PLATFORM_ANDROID_KHR)
 target_compile_options(engine_preview PRIVATE -Wall -Wextra -Wpedantic)
 

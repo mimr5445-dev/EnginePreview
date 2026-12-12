@@ -130,7 +130,12 @@ verification; a host test or APK build is not a substitute.
 
 `.github/workflows/ci.yml` runs `tools/check_layers.py` and its tests, so a new
 C/C++ include that crosses the documented engine/platform/sample boundaries
-fails the build. `.github/workflows/android.yml` runs the dependency-free C++20
+fails the build. It also runs `tools/compile_shaders.py --check`: every
+checked-in `*Shaders.h` records its GLSL source hashes and SPIR-V body hashes,
+and a stale or edited header fails CI. During the Android build, CMake uses the
+NDK's `glslc` to compile the GLSL into fresh headers under the build directory;
+the checked-in bytecode is never an input to the APK. The header check needs no
+compiler, while the Android build fails if any GLSL source does not compile. `.github/workflows/android.yml` runs the dependency-free C++20
 Engine Core tests and builds `assembleRelease` on every push and pull request;
 it can also be run manually. A successful run uploads **`app-release.apk`** as
 the `frontline-command-release-apk-<run number>` artifact for 14 days. The
@@ -219,9 +224,11 @@ app/src/main/cpp/
       particle.vert/.frag           Camera-facing billboard particles, atlas, glow, and blending
       particle.comp                 Vulkan compute particle simulation and indirect draw build
       shadow.vert                   Directional depth-map GLSL
-      *Shaders.h                    Embedded Vulkan SPIR-V 1.0 bytecode
+      *Shaders.h                    Generated SPIR-V 1.0 evidence with source/body hashes
+                                    (CMake recompiles GLSL into the build tree)
   main.cpp                          NativeActivity entry point
-CMakeLists.txt                       NDK native target and native_app_glue
+CMakeLists.txt                       NDK target and automatic GLSL -> SPIR-V generation
+tools/compile_shaders.py             Shader generator, deterministic header checks
 app/build.gradle                     Android application / ABI configuration
 build.gradle, settings.gradle        Gradle project configuration
 gradle/wrapper/                     Gradle 8.9 wrapper

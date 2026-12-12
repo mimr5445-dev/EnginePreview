@@ -6,10 +6,10 @@
 #include "Engine/Lighting/SceneLighting.h"
 #include "Engine/VFX/ParticleTexture.h"
 #include "Engine/Render/Vulkan/OverlayLayout.h"
-#include "Engine/Render/Vulkan/Shaders/MeshShaders.h"
-#include "Engine/Render/Vulkan/Shaders/ParticleShaders.h"
-#include "Engine/Render/Vulkan/Shaders/ShadowShaders.h"
-#include "Engine/Render/Vulkan/Shaders/TriangleShaders.h"
+#include <GeneratedShaders/MeshShaders.h>
+#include <GeneratedShaders/ParticleShaders.h>
+#include <GeneratedShaders/ShadowShaders.h>
+#include <GeneratedShaders/TriangleShaders.h>
 
 #include <algorithm>
 #include <array>

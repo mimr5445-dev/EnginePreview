@@ -86,6 +86,16 @@ class LayerCheckTest(unittest.TestCase):
         result = self.scan()
         self.assertEqual(result.violations, ())
 
+    def test_generated_shader_headers_belong_to_render_layer(self):
+        self.write("app/src/main/cpp/Engine/Core/BadShader.h",
+                   '#include <GeneratedShaders/MeshShaders.h>\n')
+        self.write("app/src/main/cpp/Engine/Render/Vulkan/GoodShader.h",
+                   '#include <GeneratedShaders/MeshShaders.h>\n')
+        result = self.scan()
+        self.assertEqual(len(result.violations), 1)
+        self.assertEqual(result.violations[0].source_layer, "engine")
+        self.assertEqual(result.violations[0].target_layer, "render")
+
     def test_comments_do_not_create_dependencies(self):
         self.write("app/src/main/cpp/Engine/Core/Comment.h",
                    '/*\n#include "Platform/Android/GameAudio.h"\n*/\n'
