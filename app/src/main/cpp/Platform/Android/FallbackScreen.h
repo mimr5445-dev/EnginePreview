@@ -12,6 +12,8 @@ namespace EnginePreview::Platform::Android {
 bool DrawFallbackScreen(ANativeWindow* window,
                         const char* headline,
                         const char* detail,
-                        const Core::Color& background) noexcept;
+                        const Core::Color& background,
+                        const char* diagnosticsText = nullptr,
+                        bool diagnosticsVisible = false) noexcept;
 
 }  // namespace EnginePreview::Platform::Android

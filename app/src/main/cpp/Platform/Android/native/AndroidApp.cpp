@@ -203,6 +203,22 @@ void RunAndroidApp(android_app* app) {
     if (!state.engine.Initialize()) {
         SetFallback(state, "ENGINE INIT FAILED", "SEE LOGCAT FOR DETAILS");
     } else {
+        const char* storagePath = app->activity != nullptr
+            ? app->activity->externalDataPath : nullptr;
+        if (storagePath == nullptr && app->activity != nullptr) {
+            storagePath = app->activity->internalDataPath;
+        }
+        if (storagePath != nullptr) {
+            state.diagnosticsPath = std::string(storagePath) + "/rm-diagnostics.txt";
+            if (app->activity != nullptr && app->activity->internalDataPath != nullptr &&
+                state.diagnosticsPath.find(app->activity->internalDataPath) != 0u) {
+                state.diagnosticsFallbackPath =
+                    std::string(app->activity->internalDataPath) + "/rm-diagnostics.txt";
+            }
+            EP_LOG_INFO("Diagnostics report path: %s.", state.diagnosticsPath.c_str());
+        } else {
+            EP_LOG_WARN("Diagnostics report path is unavailable; file saving is disabled.");
+        }
         VfxQualityProfile vfxProfile{};
         vfxProfile.maxTotalParticles = 6144;
         vfxProfile.maxActiveEffects = 24;
@@ -283,6 +299,9 @@ void RunAndroidApp(android_app* app) {
         UpdateVehicleLod(state);
         UpdateVfxScene(state, state.engine.Statistics().deltaSeconds);
         UpdatePreviewCameraAspect(state, app);
+        if (state.diagnosticsVisible) {
+            RefreshDiagnostics(state);
+        }
         if (state.swapchainRecreatePending && state.renderer.IsReady()) {
             state.swapchainRecreatePending = false;
             std::string error;
@@ -293,12 +312,17 @@ void RunAndroidApp(android_app* app) {
 
         if (state.renderer.IsReady() && state.previewScene != nullptr) {
             std::array<char, 128> overlayBuffer{};
-            const std::string_view overlay = BuildOverlayText(state,
-                                                               state.engine.Statistics(),
-                                                               state.engine.GetInput().IsTouchDown(),
-                                                               overlayBuffer);
+            std::string_view overlay;
+            if (state.diagnosticsVisible) {
+                overlay = state.diagnosticsOverlay;
+            } else {
+                overlay = BuildOverlayText(state, state.engine.Statistics(),
+                                           state.engine.GetInput().IsTouchDown(),
+                                           overlayBuffer);
+            }
             std::array<char, 128> actionPanelBuffer{};
             Graphics::VulkanRenderer::OverlayControls overlayControls{};
+            overlayControls.diagnosticsVisible = state.diagnosticsVisible;
             overlayControls.actionPanelText = BuildActionPanelText(state, actionPanelBuffer);
             if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
                 overlayControls.vehicleSteeringText = "STEER L/R";
@@ -366,7 +390,9 @@ void RunAndroidApp(android_app* app) {
             if (state.fallbackDirty || now >= state.nextFallbackRefresh) {
                 RefreshFallbackStatistics(state);
                 DrawFallbackScreen(app->window, state.fallbackHeadline.c_str(),
-                                   state.fallbackDetail.c_str(), state.renderSettings.background);
+                                   state.fallbackDetail.c_str(), state.renderSettings.background,
+                                   state.diagnosticsOverlay.c_str(),
+                                   state.diagnosticsVisible);
                 state.fallbackDirty = false;
                 state.nextFallbackRefresh = now + std::chrono::milliseconds(500);
             }

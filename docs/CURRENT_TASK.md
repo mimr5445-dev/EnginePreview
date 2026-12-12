@@ -5,12 +5,12 @@
 
 | الحقل | القيمة |
 |---|---|
-| المهمة | `T-034` — أتمتة الاستلام والتسليم والدمج بين الوكلاء |
+| المهمة | `T-011` — شاشة تشخيص داخل التطبيق |
 | الحالة | `DONE` |
 | المُستلِم | `arena-session-f02587e1` |
 | الفرع | `arena/f02587e1-enginepreview` |
-| الاستلام | `docs/knowledge/tasks/T-034-أتمتة-الاستلام-والتسليم-والدمج-بين-الوكلاء.md` |
-| النتيجة | `docs/knowledge/results/T-034.md` |
+| الاستلام | `docs/knowledge/tasks/T-011-شاشة-تشخيص-داخل-التطبيق.md` |
+| النتيجة | `docs/knowledge/results/T-011.md` |
 | لوحة المهام | `docs/PROGRESS.md` |
-| الإجراء التالي | المهمة التالية المتاحة: `T-011` عبر `task next --claim` |
-| التسليم | `python3 tools/ship.py --task T-034 --agent <معرّفك>` |
+| الإجراء التالي | المهمة التالية المتاحة: `M-06` عبر `task next --claim` |
+| التسليم | `python3 tools/ship.py --task T-011 --agent <معرّفك>` |

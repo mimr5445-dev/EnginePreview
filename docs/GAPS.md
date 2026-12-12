@@ -43,7 +43,7 @@
 | Fallback Screen | `FallbackScreen.*` | 1 | لا دليل على تفعيله أو وضوحه عند فشل Vulkan | T-001 | P0؛ جهاز |
 | Audio game bridge | `GameAudio.*` يستخدم Android `SoundPool` | 1 | لا `Audio/` عاماً ولا AAudio/OpenSL ولا spatial audio؛ host path لا يثبت الصوت | T-027/T-028، D-003 | P2؛ قرار ثم جهاز |
 | Shader build | GLSL بجانب headers مولّدة SPIR-V (`*Shaders.h`) | 1 | لا glslc في CMake ولا فحص تطابق header/source؛ خطر اختلاف النسختين | T-009، ADR-003 | P0؛ CI ثم جهاز |
-| Performance instrumentation | GPU timestamps و`estimatedGpuMemoryBytes` وengine delta وVFX CPU metrics وlog/HUD في `AndroidApp` | 1 | لا Draw Call count؛ لا ذاكرة actual/allocator budget؛ لا ملف `docs/perf` ولا أهداف جهاز | T-011 | P0؛ جهاز |
+| Performance instrumentation | GPU timestamps و`estimatedGpuMemoryBytes` وengine delta وDraw Calls وعدّادات VFX وlog/HUD و`AndroidDiagnostics` | 1 | العدّ والملف منجّزان برمجيًا في T-011؛ لا actual/allocator budget ولا `docs/perf` ولا قياس جهاز بعد | T-001/T-011 | P0؛ جهاز لرفع المستوى |
 | Physics / collision / raycast | لا مجلد `Physics` ولا AABB/Sphere/Ray/rigid-body API | 0 | النظام كله مطلوب؛ `ScreenToGround` خاص بالكاميرا وليس بديلاً | T-024/T-025/T-026 | P1؛ مضيف أولاً |
 | Sky/day-night/weather/water rendering | لا أنظمة sky/sun/moon/weather؛ `Fog` preset جسيمات و`TerrainType::Water` وmaterial water في اللعبة | 0 للأنظمة المطلوبة | لا دورة نهار/ليل، سحب/ضباب مشهد، طقس، أمواج أو انعكاسات | T-020–T-023 | P2؛ جهاز وأداء |
 | glTF import | لا مجلد/loader/glTF في الشيفرة | 0 | لا meshes/materials/animations خارجية | T-030، D-004 | P2؛ قرار ثم جهاز |

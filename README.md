@@ -115,6 +115,17 @@ adb logcat -s EnginePreview
 
 Launch opens the game's main menu in a landscape sensor layout. Progress, unlocks, best scores, stars, difficulty, VFX quality, sound preference, and tutorial completion are stored at the app's private `internalDataPath/frontline_progress.txt`; uninstalling the app or clearing its data resets the profile. No network permission or account is required.
 
+Every scene has a **DIAG** button in the top-right corner. It switches to an
+in-app diagnostics screen and writes `rm-diagnostics.txt` once per second while
+open. The report records the actual Vulkan/fallback render path, GPU and driver
+versions, FPS, frame time and its timing source, draw calls, estimated GPU
+memory, scene, and frame count. The file is stored in the app-specific external
+files directory (`Android/data/com.frontlinecommand.game/files/` on normal
+installations, with an internal-data fallback) so it can be copied from the
+device and attached as evidence; logcat also prints its full path. Device
+screenshots and the report itself remain required before claiming L4/L5
+verification; a host test or APK build is not a substitute.
+
 ## GitHub Actions
 
 `.github/workflows/android.yml` runs the dependency-free C++20 Engine Core tests and builds `assembleRelease` on every push and pull request; it can also be run manually. A successful run uploads **`app-release.apk`** as the `frontline-command-release-apk-<run number>` artifact for 14 days. The workflow installs the pinned SDK, NDK, and CMake packages and emits test, Gradle, and CMake errors in the job log.
@@ -172,6 +183,9 @@ app/src/main/cpp/
       AndroidApp.cpp                Lifecycle callbacks, main loop, and perf logging
       AndroidInput.cpp              Touch routing, game gestures, and control panels
       AndroidOverlay.cpp            HUD/action text and fallback statistics
+      AndroidDiagnostics.h/.cpp     Report formatting, bounded overlay, and file output
+      AndroidDiagnosticsController.cpp
+                                    Runtime metrics sampling and periodic save
       PreviewScenes.cpp             Material, Earth, terrain, and vehicle scenes
       PreviewControls.cpp           Preview cameras, material controls, and LOD
       VfxScene.cpp                  VFX preview scene, loops, and GPU fallback
