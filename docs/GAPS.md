@@ -39,7 +39,7 @@
 | Vehicle LOD | `ProceduralLowPoly/HighDetail` واختيار حسب المسافة في `AndroidApp` | 1–2 للنموذج، 1 للاختيار | لا نظام LOD عاماً ولا hysteresis/قياس انتقال؛ الوحدات والمباني غير مشمولة | T-016 | P1؛ جهاز وقياس |
 | TacticsGame | `samples/frontline_command/TacticsGame.*`؛ 6 مهمات وحتمية وفوز واختبارات أوامر/تعزيزات | 2 | موجود في عينة Frontline Command خارج النواة بعد M-01؛ لا اختبار sanitizers ضمن CI | T-006 | P0؛ مضيف/CI |
 | WarGame presentation/HUD/persistence | `samples/frontline_command/android/WarGame.*`؛ `TestWarGamePresentation` | 2 للمنطق | واجهة وHUD فعليان غير مثبتين على شاشة؛ لا اختبار لمس متعدد حقيقي أو استعادة lifecycle | T-007/T-001 | P0؛ جهاز |
-| Android lifecycle/input/storage | `AndroidApp.cpp` ‏2305 أسطر و`main.cpp`؛ يُبنى NDK | 1 | لا اختبارات Android instrument/host؛ الملف يتجاوز 800 سطر؛ pause/resume/low-memory غير متحقق منها | T-007 | P0؛ جهاز |
+| Android lifecycle/input/storage | وحدات `Platform/Android/native/*` و`main.cpp`؛ تُبنى NDK | 1 | لا اختبارات Android instrument/host؛ pause/resume/low-memory غير متحقق منها | T-007 | P0؛ جهاز |
 | Fallback Screen | `FallbackScreen.*` | 1 | لا دليل على تفعيله أو وضوحه عند فشل Vulkan | T-001 | P0؛ جهاز |
 | Audio game bridge | `GameAudio.*` يستخدم Android `SoundPool` | 1 | لا `Audio/` عاماً ولا AAudio/OpenSL ولا spatial audio؛ host path لا يثبت الصوت | T-027/T-028، D-003 | P2؛ قرار ثم جهاز |
 | Shader build | GLSL بجانب headers مولّدة SPIR-V (`*Shaders.h`) | 1 | لا glslc في CMake ولا فحص تطابق header/source؛ خطر اختلاف النسختين | T-009، ADR-003 | P0؛ CI ثم جهاز |
