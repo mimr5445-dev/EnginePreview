@@ -15,7 +15,7 @@ void AndroidLogSink(LogLevel level, std::string_view message, void*) noexcept {
     const std::size_t safeLength = std::min(
         message.size(), static_cast<std::size_t>(std::numeric_limits<int>::max()));
     const char* text = message.data() == nullptr ? "" : message.data();
-    __android_log_print(AndroidPriority(level), "FrontlineCommand", "%.*s",
+    __android_log_print(AndroidPriority(level), "RM", "%.*s",
                         static_cast<int>(safeLength), text);
 }
 
@@ -130,11 +130,13 @@ void OnAppCommand(android_app* app, std::int32_t command) {
             state->vehicle.ClearInput();
             state->controlPanelPointerId = -1;
             state->resumed = false;
+            SaveAppSettings(*state);
             break;
 
         case APP_CMD_STOP:
             state->engine.Stop();
             state->resumed = false;
+            SaveAppSettings(*state);
             break;
 
         case APP_CMD_GAINED_FOCUS:
@@ -198,7 +200,17 @@ void RunAndroidApp(android_app* app) {
     app->userData = &state;
     app->onAppCmd = OnAppCommand;
     app->onInputEvent = OnInputEvent;
-    EP_LOG_INFO("RM NativeActivity started.");
+    EP_LOG_INFO("RM engine viewport started.");
+
+    const char* const internalDataPath = app->activity != nullptr
+        ? app->activity->internalDataPath : nullptr;
+    LoadAppSettings(state, internalDataPath);
+    const std::string launchSceneId = ReadLaunchSceneId(app);
+    state.settings.lastScene = EnginePreview::EngineCore::App::FindScene(launchSceneId) != nullptr
+        ? launchSceneId : state.settings.lastScene;
+    if (EnginePreview::EngineCore::App::FindScene(state.settings.lastScene) == nullptr) {
+        state.settings.lastScene = "material";
+    }
 
     if (!state.engine.Initialize()) {
         SetFallback(state, "ENGINE INIT FAILED", "SEE LOGCAT FOR DETAILS");
@@ -219,17 +231,8 @@ void RunAndroidApp(android_app* app) {
         } else {
             EP_LOG_WARN("Diagnostics report path is unavailable; file saving is disabled.");
         }
-        VfxQualityProfile vfxProfile{};
-        vfxProfile.maxTotalParticles = 6144;
-        vfxProfile.maxActiveEffects = 24;
-        // Every built-in preset fits in 512 slots; keeping the pool at that
-        // bound avoids reserving the larger custom-effect ceiling per slot.
-        vfxProfile.perEffectCapacity = 512;
-        vfxProfile.emissionScale = 0.90f;
-        vfxProfile.lodNearDistance = 12.0f;
-        vfxProfile.lodFarDistance = 60.0f;
+        VfxQualityProfile vfxProfile = MakeVfxQualityProfile(state.settings.quality);
         vfxProfile.gpuSimulation = false;
-        vfxProfile.dynamicLights = true;
         state.audio.Initialize(app);
         state.warGame.SetAudio(&state.audio);
         bool scenesReady = state.vfx.Initialize(vfxProfile) &&
@@ -248,7 +251,22 @@ void RunAndroidApp(android_app* app) {
             }
             state.audio.SetEnabled(state.warGame.SoundEnabled());
             SyncWarGameScene(state);
-            scenesReady = ActivatePreviewScene(state, kGamePreviewScene);
+            ApplyAppSettings(state);
+            scenesReady = false;
+            if (state.settings.lastScene == "frontline") {
+                scenesReady = ActivatePreviewScene(state, kGamePreviewScene);
+            } else {
+                for (std::size_t index = 0; index < kEngineSceneCount; ++index) {
+                    if (state.settings.lastScene ==
+                        EnginePreview::EngineCore::App::kEngineScenes[index].id) {
+                        scenesReady = ActivatePreviewScene(state, index);
+                        break;
+                    }
+                }
+            }
+            EP_LOG_INFO("RM scene ready: %s.",
+                        state.previewScene != nullptr
+                            ? state.previewScene->Name().c_str() : "NONE");
         }
         if (!scenesReady) {
             SetFallback(state, "SCENE INIT FAILED", "SEE LOGCAT FOR DETAILS");
@@ -279,6 +297,18 @@ void RunAndroidApp(android_app* app) {
             break;
         }
 
+        if (state.homeRequested) {
+            state.homeRequested = false;
+            if (state.activePreviewSceneIndex == kGamePreviewScene) {
+                state.warGame.SetApplicationPaused(true);
+            }
+            SaveAppSettings(state);
+            EP_LOG_INFO("Returning to RM application home.");
+            if (app->activity != nullptr) {
+                ANativeActivity_finish(app->activity);
+            }
+        }
+
         if (!IsForeground(app, state) || !HasDrawableSurface(app)) {
             continue;
         }
@@ -287,6 +317,10 @@ void RunAndroidApp(android_app* app) {
         if (state.activePreviewSceneIndex == kGamePreviewScene) {
             state.warGame.Update(state.engine.Statistics().deltaSeconds);
             SyncWarGameScene(state);
+            if (state.settings.soundEnabled != state.warGame.SoundEnabled()) {
+                state.settings.soundEnabled = state.warGame.SoundEnabled();
+                SaveAppSettings(state);
+            }
         } else if (state.previewScene != nullptr) {
             if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
                 state.vehicleFollowCamera.Update(state.previewScene->ActiveCamera(), state.vehicle,

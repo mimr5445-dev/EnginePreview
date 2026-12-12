@@ -285,7 +285,7 @@ TexturePtr TerrainMeshGenerator::CreateProceduralTerrainTexture(std::uint32_t wi
                                                                  std::uint32_t height,
                                                                  std::uint32_t seed) {
     if (width < 2u || height < 2u || width > 512u || height > 512u) {
-        throw std::invalid_argument("Procedural terrain texture dimensions are outside the mobile preview limits.");
+        throw std::invalid_argument("Procedural terrain texture dimensions are outside the mobile runtime limits.");
     }
     std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4u);
     for (std::uint32_t y = 0; y < height; ++y) {

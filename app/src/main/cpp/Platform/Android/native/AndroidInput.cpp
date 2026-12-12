@@ -54,6 +54,23 @@ bool HitDiagnosticsButton(const android_app* app, float x, float y) noexcept {
            y >= static_cast<float>(button.y) &&
            y < static_cast<float>(button.y + button.height);
 }
+bool HitHomeButton(const android_app* app, float x, float y) noexcept {
+    if (app == nullptr || app->window == nullptr || !std::isfinite(x) || !std::isfinite(y)) {
+        return false;
+    }
+    const std::int32_t width = ANativeWindow_getWidth(app->window);
+    const std::int32_t height = ANativeWindow_getHeight(app->window);
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    const auto button = EnginePreview::Graphics::Vulkan::CalculateHomeButtonLayout(
+        static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
+    return x >= static_cast<float>(button.x) &&
+           x < static_cast<float>(button.x + button.width) &&
+           y >= static_cast<float>(button.y) &&
+           y < static_cast<float>(button.y + button.height);
+}
+
 void ResetGameTouch(ActivityState& state) noexcept {
     state.gameTouch = GameTouchState{};
     state.controlPanelPointerId = -1;
@@ -288,9 +305,13 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
     }
     if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY &&
         AKeyEvent_getKeyCode(event) == AKEYCODE_BACK &&
-        AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_UP &&
-        state->activePreviewSceneIndex == kGamePreviewScene) {
-        return state->warGame.HandleBack() ? 1 : 0;
+        AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_UP) {
+        if (state->activePreviewSceneIndex == kGamePreviewScene &&
+            state->warGame.HandleBack()) {
+            return 1;
+        }
+        state->homeRequested = true;
+        return 1;
     }
     if (AInputEvent_getType(event) != AINPUT_EVENT_TYPE_MOTION ||
         (AInputEvent_getSource(event) & AINPUT_SOURCE_CLASS_MASK) != AINPUT_SOURCE_CLASS_POINTER) {
@@ -300,11 +321,17 @@ std::int32_t OnInputEvent(android_app* app, AInputEvent* event) {
     const std::int32_t rawAction = AMotionEvent_getAction(event);
     const std::int32_t action = rawAction & AMOTION_EVENT_ACTION_MASK;
     const std::size_t pointerCount = AMotionEvent_getPointerCount(event);
-    if (action == AMOTION_EVENT_ACTION_DOWN && pointerCount > 0 &&
-        HitDiagnosticsButton(app, AMotionEvent_getX(event, 0),
-                             AMotionEvent_getY(event, 0))) {
-        ToggleDiagnostics(*state);
-        return 1;
+    if (action == AMOTION_EVENT_ACTION_DOWN && pointerCount > 0) {
+        const float x = AMotionEvent_getX(event, 0);
+        const float y = AMotionEvent_getY(event, 0);
+        if (HitHomeButton(app, x, y)) {
+            state->homeRequested = true;
+            return 1;
+        }
+        if (HitDiagnosticsButton(app, x, y)) {
+            ToggleDiagnostics(*state);
+            return 1;
+        }
     }
     auto& input = state->engine.GetInput();
 

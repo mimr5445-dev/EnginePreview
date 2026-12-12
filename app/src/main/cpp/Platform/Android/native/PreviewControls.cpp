@@ -185,8 +185,8 @@ void ApplyControlPanelTap(ActivityState& state, const android_app* app,
     switch (hit.row) {
         case 0u: {
             const std::size_t next = increase
-                ? (state.activePreviewSceneIndex + 1u) % kPreviewSceneCount
-                : (state.activePreviewSceneIndex + kPreviewSceneCount - 1u) % kPreviewSceneCount;
+                ? (state.activePreviewSceneIndex + 1u) % kEngineSceneCount
+                : (state.activePreviewSceneIndex + kEngineSceneCount - 1u) % kEngineSceneCount;
             ActivatePreviewScene(state, next);
             break;
         }

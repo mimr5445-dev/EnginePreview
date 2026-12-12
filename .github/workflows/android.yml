@@ -22,6 +22,7 @@ jobs:
             -Iapp/src/main/cpp \
             tests/EngineCoreTests.cpp \
             app/src/main/cpp/Core/Log.cpp \
+            app/src/main/cpp/Engine/Application/AppModel.cpp \
             app/src/main/cpp/Engine/Core/Application/Application.cpp \
             app/src/main/cpp/Engine/Core/Logger/Logger.cpp \
             app/src/main/cpp/Engine/Core/Time/Time.cpp \

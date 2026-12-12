@@ -483,6 +483,13 @@ void WarGame::SetAudio(GameAudio* audio) noexcept {
     }
 }
 
+void WarGame::SetSoundEnabled(bool enabled) noexcept {
+    soundEnabled_ = enabled;
+    if (audio_ != nullptr) {
+        audio_->SetEnabled(soundEnabled_);
+    }
+}
+
 void WarGame::SetApplicationPaused(bool paused) noexcept {
     applicationPaused_ = paused;
     if (paused) {

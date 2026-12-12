@@ -55,6 +55,12 @@ bool ActivatePreviewScene(ActivityState& state, std::size_t index) {
     }
     state.activePreviewSceneIndex = index;
     state.previewScene = state.previewScenes[index];
+    if (index == kGamePreviewScene) {
+        state.settings.lastScene = "frontline";
+    } else if (index < kEngineSceneCount) {
+        state.settings.lastScene =
+            EnginePreview::EngineCore::App::kEngineScenes[index].id;
+    }
     if (index == kVfxPreviewScene) {
         StartVfxScene(state);
     }
@@ -153,7 +159,7 @@ bool InitializePreviewScene(ActivityState& state) {
     using EnginePreview::EngineCore::Lighting::PointLight;
     using EnginePreview::EngineCore::Lighting::SpotLight;
 
-    Scene& scene = state.engine.Scenes().CreateScene("PBR Material Preview");
+    Scene& scene = state.engine.Scenes().CreateScene("PBR Material Studio");
     state.previewScenes[kMaterialPreviewScene] = &scene;
     SceneObject* const root = scene.Graph().AddObject("Scene Root");
     if (root == nullptr) {
@@ -284,7 +290,7 @@ bool InitializePreviewScene(ActivityState& state) {
 bool InitializeEarthScene(ActivityState& state) {
     using EnginePreview::EngineCore::Lighting::DirectionalLight;
 
-    Scene& scene = state.engine.Scenes().CreateScene("Earth Planet Preview");
+    Scene& scene = state.engine.Scenes().CreateScene("Earth Orbit");
     state.previewScenes[kEarthPreviewScene] = &scene;
     SceneObject* const earth = scene.Graph().AddObject("Procedural Earth");
     SceneObject* const atmosphere = scene.Graph().AddObject("Blue Atmosphere");
@@ -357,7 +363,7 @@ bool InitializeEarthScene(ActivityState& state) {
 bool InitializeTerrainScene(ActivityState& state) {
     using EnginePreview::EngineCore::Lighting::DirectionalLight;
 
-    Scene& scene = state.engine.Scenes().CreateScene("Terrain Tile Preview");
+    Scene& scene = state.engine.Scenes().CreateScene("Terrain Explorer");
     state.previewScenes[kTerrainPreviewScene] = &scene;
     SceneObject* const terrain = scene.Graph().AddObject("Streamed Terrain Tile");
     if (terrain == nullptr) {
@@ -426,7 +432,7 @@ bool InitializeVehicleScene(ActivityState& state) {
     using EnginePreview::EngineCore::Lighting::DirectionalLight;
     using EnginePreview::EngineCore::Math::Vector3;
 
-    Scene& scene = state.engine.Scenes().CreateScene("Vehicle Drive Preview");
+    Scene& scene = state.engine.Scenes().CreateScene("Vehicle Dynamics");
     state.previewScenes[kVehiclePreviewScene] = &scene;
 
     MaterialPtr groundMaterial = std::make_shared<Material>(Vector3{0.24f, 0.29f, 0.22f});

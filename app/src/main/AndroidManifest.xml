@@ -7,26 +7,53 @@
 
     <application
         android:allowBackup="false"
-        android:hasCode="false"
+        android:hasCode="true"
         android:icon="@drawable/ic_launcher"
         android:label="RM"
         android:roundIcon="@drawable/ic_launcher"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
-            android:name="android.app.NativeActivity"
+            android:name=".HomeActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|density|uiMode"
             android:exported="true"
             android:label="RM"
             android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.Material.NoActionBar">
-            <meta-data
-                android:name="android.app.lib_name"
-                android:value="rm" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+        <activity
+            android:name=".CatalogActivity"
+            android:exported="false"
+            android:label="RM"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="RM"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity
+            android:name=".DiagnosticsActivity"
+            android:exported="false"
+            android:label="RM"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity
+            android:name="android.app.NativeActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|density|uiMode"
+            android:exported="false"
+            android:label="RM"
+            android:launchMode="singleTop"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="rm" />
         </activity>
     </application>
 </manifest>

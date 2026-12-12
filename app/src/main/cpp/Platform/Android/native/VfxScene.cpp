@@ -98,7 +98,7 @@ bool InitializeVfxScene(ActivityState& state) {
     using EnginePreview::EngineCore::Lighting::PointLight;
     using EnginePreview::EngineCore::Math::Vector3;
 
-    Scene& scene = state.engine.Scenes().CreateScene("Visual Effects Preview");
+    Scene& scene = state.engine.Scenes().CreateScene("VFX Studio");
     state.previewScenes[kVfxPreviewScene] = &scene;
 
     MaterialPtr floorMaterial = std::make_shared<Material>(Vector3{0.16f, 0.18f, 0.20f});

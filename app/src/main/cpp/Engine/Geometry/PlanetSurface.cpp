@@ -152,7 +152,7 @@ TexturePtr PlanetSurfaceGenerator::CreateProceduralEarthTexture(std::uint32_t wi
                                                                  std::uint32_t height,
                                                                  std::uint32_t seed) {
     if (width < 8u || height < 4u || width > 1024u || height > 512u) {
-        throw std::invalid_argument("Procedural Earth texture dimensions are outside the mobile preview limits.");
+        throw std::invalid_argument("Procedural Earth texture dimensions are outside the mobile runtime limits.");
     }
     std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4u);
     constexpr std::array<float, 3> deepOcean{8.0f, 39.0f, 99.0f};

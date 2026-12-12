@@ -216,6 +216,24 @@ void DrawDiagnosticsButton(ANativeWindow_Buffer& buffer,
              y + std::max(0, (height - 7 * scale) / 2), scale, 190, 232, 255);
 }
 
+void DrawHomeButton(ANativeWindow_Buffer& buffer) noexcept {
+    const auto button = EnginePreview::Graphics::Vulkan::CalculateHomeButtonLayout(
+        static_cast<std::uint32_t>(buffer.width), static_cast<std::uint32_t>(buffer.height));
+    const int scale = static_cast<int>(button.scale);
+    const int x = static_cast<int>(button.x);
+    const int y = static_cast<int>(button.y);
+    for (int row = y; row < y + static_cast<int>(button.height); ++row) {
+        for (int column = x; column < x + static_cast<int>(button.width); ++column) {
+            PutPixel(buffer, column, row, 20, 34, 52);
+        }
+    }
+    const int labelWidth = TextWidth("HOME", scale);
+    DrawText(buffer, "HOME",
+             x + std::max(0, (static_cast<int>(button.width) - labelWidth) / 2),
+             y + std::max(0, (static_cast<int>(button.height) - 7 * scale) / 2),
+             scale, 190, 232, 255);
+}
+
 void DrawCenteredText(ANativeWindow_Buffer& buffer,
                       const char* text,
                       int y,
@@ -259,6 +277,7 @@ bool DrawFallbackScreen(ANativeWindow* window,
     }
 
     Fill(buffer, ToByte(background.red), ToByte(background.green), ToByte(background.blue));
+    DrawHomeButton(buffer);
     DrawDiagnosticsButton(buffer, diagnosticsVisible);
 
     const int scale = std::clamp(std::min(buffer.width / 360, buffer.height / 640), 1, 4);
@@ -268,7 +287,9 @@ bool DrawFallbackScreen(ANativeWindow* window,
                 static_cast<std::uint32_t>(buffer.width),
                 static_cast<std::uint32_t>(buffer.height));
         const int margin = static_cast<int>(EnginePreview::Graphics::Vulkan::
-                                            kOverlayTextMargin);
+            CalculateOverlayTextX(
+                static_cast<std::uint32_t>(buffer.width),
+                static_cast<std::uint32_t>(buffer.height)));
         const int diagnosticsY = static_cast<int>(button.y + button.height) + 6 * scale;
         DrawText(buffer, "DIAGNOSTICS", margin, margin, scale, 225, 232, 244);
         DrawMultilineText(buffer,

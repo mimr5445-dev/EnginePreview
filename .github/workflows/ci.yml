@@ -23,5 +23,8 @@ jobs:
       - name: Verify RM identity in build and user-visible strings
         run: python3 -m unittest tests/test_identity.py -v
 
+      - name: Verify the complete Android application shell
+        run: python3 -m unittest tests/test_app_shell.py -v
+
       - name: Reject stale or tampered SPIR-V headers
         run: python3 tools/compile_shaders.py --check

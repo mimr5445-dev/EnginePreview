@@ -72,7 +72,7 @@ std::string_view BuildOverlayText(ActivityState& state,
     const char* sceneName = state.activePreviewSceneIndex == kEarthPreviewScene ? "EARTH"
         : (state.activePreviewSceneIndex == kTerrainPreviewScene ? "TERRAIN"
            : (state.activePreviewSceneIndex == kVehiclePreviewScene ? "VEHICLE"
-              : (state.activePreviewSceneIndex == kVfxPreviewScene ? "VFX" : "SAMPLE")));
+              : (state.activePreviewSceneIndex == kVfxPreviewScene ? "VFX" : "PBR")));
 
     std::array<char, 16> viewLine{};
     if (state.activePreviewSceneIndex == kVehiclePreviewScene) {
@@ -121,25 +121,37 @@ std::string_view BuildOverlayText(ActivityState& state,
     }
 
     std::array<char, 20> metricsLine{};
-    const Graphics::VulkanRenderer::PerformanceMetrics metrics =
-        state.renderer.GetPerformanceMetrics();
-    const double estimatedMemoryMiB = static_cast<double>(metrics.estimatedGpuMemoryBytes) /
-                                      (1024.0 * 1024.0);
-    const bool hasGpuTime = metrics.gpuFrameTimeAvailable;
-    const double frameMilliseconds = hasGpuTime
-        ? metrics.gpuFrameMilliseconds : statistics.deltaSeconds * 1000.0;
-    const char timingSource = hasGpuTime ? 'G' : 'D';
-    const double safeMemoryMiB = std::isfinite(estimatedMemoryMiB)
-        ? std::clamp(std::round(estimatedMemoryMiB), 0.0, 9999.0) : 9999.0;
-    const double safeFrameMilliseconds = std::isfinite(frameMilliseconds)
-        ? std::clamp(std::round(frameMilliseconds), 0.0, 999.0) : 0.0;
-    std::snprintf(metricsLine.data(), metricsLine.size(), "%dMB %c%dMS",
-                  static_cast<int>(safeMemoryMiB), timingSource,
-                  static_cast<int>(safeFrameMilliseconds));
+    if (state.settings.showPerformanceMetrics) {
+        const Graphics::VulkanRenderer::PerformanceMetrics metrics =
+            state.renderer.GetPerformanceMetrics();
+        const double estimatedMemoryMiB =
+            static_cast<double>(metrics.estimatedGpuMemoryBytes) / (1024.0 * 1024.0);
+        const bool hasGpuTime = metrics.gpuFrameTimeAvailable;
+        const double frameMilliseconds = hasGpuTime
+            ? metrics.gpuFrameMilliseconds : statistics.deltaSeconds * 1000.0;
+        const char timingSource = hasGpuTime ? 'G' : 'D';
+        const double safeMemoryMiB = std::isfinite(estimatedMemoryMiB)
+            ? std::clamp(std::round(estimatedMemoryMiB), 0.0, 9999.0) : 9999.0;
+        const double safeFrameMilliseconds = std::isfinite(frameMilliseconds)
+            ? std::clamp(std::round(frameMilliseconds), 0.0, 999.0) : 0.0;
+        std::snprintf(metricsLine.data(), metricsLine.size(), "%dMB %c%dMS",
+                      static_cast<int>(safeMemoryMiB), timingSource,
+                      static_cast<int>(safeFrameMilliseconds));
+    } else {
+        std::snprintf(metricsLine.data(), metricsLine.size(), "METRICS OFF");
+    }
+
+    std::array<char, 20> titleLine{};
+    if (state.settings.showPerformanceMetrics) {
+        std::snprintf(titleLine.data(), titleLine.size(), "FPS%03d T%s",
+                      framesPerSecond, isTouchDown ? "DOWN" : "IDLE");
+    } else {
+        std::snprintf(titleLine.data(), titleLine.size(), "RM VIEWPORT");
+    }
 
     const int length = std::snprintf(buffer.data(), buffer.size(),
-        "FPS%03d T%s\nSCENE %s\nMODE %s\nCAM%zu/%zu %s\n%s\nS%.1f V%.1f\n%s\n%s",
-        framesPerSecond, isTouchDown ? "DOWN" : "IDLE", sceneName, modeName,
+        "%s\nSCENE %s\nMODE %s\nCAM%zu/%zu %s\n%s\nS%.1f V%.1f\n%s\n%s",
+        titleLine.data(), sceneName, modeName,
         cameraIndex, cameraCount, projectionName, viewLine.data(),
         state.cameraTouchController.Sensitivity(), state.cameraTouchController.MovementSpeed(),
         subjectLine.data(), metricsLine.data());
