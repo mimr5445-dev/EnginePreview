@@ -65,3 +65,4 @@
 - L-0061 | 2026-12-12T02:17:32Z | T-011 | arena-session-f02587e1 | ship | T-011 | تجهيز دمج تلقائي PR https://github.com/mimr5445-dev/RM/pull/20 بعد نجاح الفحوص
 - L-0062 | 2026-12-12T02:20:26Z | M-06 | arena-session-f02587e1 | claim | M-06 | استلام
 - L-0063 | 2026-12-12T02:21:45Z | M-06 | arena-session-f02587e1 | complete | M-06 | اكتملت
+- L-0064 | 2026-12-12T02:21:51Z | M-06 | arena-session-f02587e1 | ship | M-06 | تجهيز دمج تلقائي PR https://github.com/mimr5445-dev/RM/pull/21 بعد نجاح الفحوص
