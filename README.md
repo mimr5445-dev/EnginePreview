@@ -128,7 +128,14 @@ verification; a host test or APK build is not a substitute.
 
 ## GitHub Actions
 
-`.github/workflows/android.yml` runs the dependency-free C++20 Engine Core tests and builds `assembleRelease` on every push and pull request; it can also be run manually. A successful run uploads **`app-release.apk`** as the `frontline-command-release-apk-<run number>` artifact for 14 days. The workflow installs the pinned SDK, NDK, and CMake packages and emits test, Gradle, and CMake errors in the job log.
+`.github/workflows/ci.yml` runs `tools/check_layers.py` and its tests, so a new
+C/C++ include that crosses the documented engine/platform/sample boundaries
+fails the build. `.github/workflows/android.yml` runs the dependency-free C++20
+Engine Core tests and builds `assembleRelease` on every push and pull request;
+it can also be run manually. A successful run uploads **`app-release.apk`** as
+the `frontline-command-release-apk-<run number>` artifact for 14 days. The
+workflow installs the pinned SDK, NDK, and CMake packages and emits test,
+Gradle, and CMake errors in the job log.
 
 ## Architecture
 

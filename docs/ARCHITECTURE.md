@@ -114,7 +114,23 @@ RM/
 | `apps/android` | `platform/android`, `engine` عبر الـCMake | الكود مباشرة |
 | `samples/*` | `engine/*` | `platform/*` مباشرة (يمر عبر واجهة النافذة) |
 
-يُفرض هذا القسم بسكربت `tools/check_layers.py` ضمن `ci.yml`. أي استيراد مخالف يفشل البناء.
+يُفرض هذا القسم بسكربت `tools/check_layers.py` ضمن `.github/workflows/ci.yml`.
+أي استيراد مخالف جديد يفشل البناء. يفحص السكربت التضمينات المباشرة بعد
+إزالة التعليقات، ويحل المسارات النسبية، ويعيد رمز خروج 1 مع الملف والسطر
+والطبقتين. اختباره في `tests/test_layers.py` يثبت الفشل عند زرع مخالفات
+في `engine` و`platform` و`render` و`samples`.
+
+أثناء الترحيل توجد أربعة استثناءات مطابقة للملف والتضمين exact، ولا تُعفى
+بقية الملفات أو التضمينات:
+
+- `AndroidInternal.h` → `WarGame.h`: واجهة تركيب التطبيق ما زالت داخل
+  شجرة platform.
+- `WarGame.h` → `GameAudio.h` و`GameAudio.h` → `TacticsGame.h`: جسر
+  الصوت خاص بالعينة ويحتاج واجهة صوت أو نقلاً إلى طبقة العينة.
+- `VulkanRenderer.h` → `android/native_window.h`: السطح ما زال مرتبطاً
+  بـAndroid إلى أن يكتمل فصل RHI/platform.
+
+يجب حذف الاستثناء عندما تزول تبعيته، والاختبار يرفض بقاءه بلا استخدام.
 
 ---
 

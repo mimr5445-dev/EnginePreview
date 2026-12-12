@@ -1,7 +1,7 @@
 ---
 id: M-06
 title: فحص الطبقات في CI
-status: claimed
+status: done
 phase: 0
 priority: 2
 depends_on: [M-01, M-02]
@@ -14,6 +14,8 @@ result: docs/knowledge/results/M-06.md
 tags: [architecture, ci]
 created: 2026-12-12
 author: claude-owner-session
+done_at: 2026-12-12T02:21:45Z
+dev_version: 0.1.0+M-06.9c8e236
 ---
 
 ## الهدف
