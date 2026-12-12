@@ -28,11 +28,14 @@ python3 tools/kb.py onboard
 ## الأوامر
 
 ```bash
-python3 tools/kb.py task next --agent اسمك --claim   استلام أفضل مهمة متاحة
+python3 tools/kb.py task next --agent اسمك --claim   استلام ودفع فوري
+python3 tools/kb.py task start ID --agent اسمك        بدء بعد نشر الاستلام
 python3 tools/kb.py task list                          كل المهام غير المكتملة
 python3 tools/kb.py task graph                         الاعتماديات
+python3 tools/kb.py task complete ID --agent اسمك      إكمال وفتح التالي
 python3 tools/kb.py task board > docs/PROGRESS.md      لوحة التقدم المُولَّدة
 python3 tools/kb.py check                              الفحص الشامل
+python3 tools/ship.py --task ID --agent اسمك           PR ثم CI ثم دمج تلقائي
 ```
 
 الفحص يعمل محلياً وفي CI، ولا تُقبل مهمة مكتملة بدونه.

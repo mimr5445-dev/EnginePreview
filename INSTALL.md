@@ -13,7 +13,7 @@ git commit -m "feat: add autonomous task system, knowledge base and self-checkin
 git push -u origin feature/project-system
 ```
 
-ثم افتح Pull Request على `feature/project-system`، وادمجه بعد نجاح فحص `knowledge-check`.
+ثم افتح Pull Request، أو استخدم `python3 tools/ship.py --task <ID> --agent <اسمك>` لانتظار الفحوص والدمج التلقائي.
 
 ملاحظة: `docs/PROGRESS.md` يُستبدل بنسخة مولّدة من المهام. الحالة الفعلية موجودة في `docs/knowledge/tasks/`، والنسخة القديمة يمكن الرجوع إليها في تاريخ git.
 
@@ -29,6 +29,16 @@ git push -u origin feature/project-system
 
 ```bash
 python3 tools/kb.py onboard
+python3 tools/kb.py task next --agent <اسمك> --claim
+```
+
+الاستلام يُدفع تلقائياً قبل أي تطوير. بعد إكمال النتيجة:
+
+```bash
+python3 tools/kb.py task complete <ID> --agent <اسمك>
+python3 tools/kb.py task board > docs/PROGRESS.md
+python3 tools/kb.py check
+python3 tools/ship.py --task <ID> --agent <اسمك>
 ```
 
 ## ملاحظة أمنية

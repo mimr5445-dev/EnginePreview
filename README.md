@@ -17,16 +17,22 @@
 
 ```sh
 python3 tools/kb.py onboard
-python3 tools/kb.py task next --agent <معرّفك> --claim
+python3 tools/kb.py task next --agent <معرّفك> --claim   # يستلم ويدفع فوراً
+python3 tools/kb.py task start <ID> --agent <معرّفك>    # بعد ظهور الاستلام بعيداً
 ```
 
-وبعد كتابة نتيجة المهمة:
+لا تبدأ التنفيذ إذا فشل دفع الاستلام. وبعد إكمال النتيجة والفحوص:
 
-```sh
+```bash
 python3 tools/kb.py task complete <ID> --agent <معرّفك>
 python3 tools/kb.py task board > docs/PROGRESS.md
 python3 tools/kb.py check
+python3 tools/ship.py --task <ID> --agent <معرّفك>       # PR ثم CI ثم دمج تلقائي
 ```
+
+الدمج لا يحتاج سؤالاً لكل مهمة: `ship.py` ينتظر نجاح CI ويدمج، ويفشل دون
+دمج إذا كانت النتيجة ناقصة أو أي فحص أحمر. المهام التالية تظهر تلقائياً
+بحسب الاعتماديات ونتائج `ready`.
 
 ## مكان التطبيق الحالي
 
