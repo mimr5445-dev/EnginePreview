@@ -323,22 +323,24 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
     const bool gameOverlay = !overlayControls.showCameraPanel;
     const Vulkan::GameActionLayout gameLayout = Vulkan::CalculateGameActionLayout(
         swapchainExtent_.width, swapchainExtent_.height);
+    const std::uint32_t overlayTextX = Vulkan::CalculateOverlayTextX(
+        swapchainExtent_.width, swapchainExtent_.height);
     const std::uint32_t overlayScale = gameOverlay ? gameLayout.scale : overlayLayout.scale;
     const std::uint32_t overlayWidth = gameOverlay ? gameLayout.width
                                                    : overlayLayout.controlWidth;
-    if (!overlayText.empty() && swapchainExtent_.width > kOverlayTextMargin &&
+    if (!overlayText.empty() && swapchainExtent_.width > overlayTextX &&
         swapchainExtent_.height > kOverlayTextMargin) {
         const OverlayPushConstants overlayConstants = MakeOverlayPushConstants(
-            overlayText, overlayScale, kOverlayTextMargin, kOverlayTextMargin);
+            overlayText, overlayScale, overlayTextX, kOverlayTextMargin);
         vkCmdPushConstants(commandBuffer, pipelineLayout_,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, static_cast<std::uint32_t>(sizeof(overlayConstants)), &overlayConstants);
 
         VkRect2D overlayScissor{};
-        overlayScissor.offset = {static_cast<std::int32_t>(kOverlayTextMargin),
+        overlayScissor.offset = {static_cast<std::int32_t>(overlayTextX),
                                  static_cast<std::int32_t>(kOverlayTextMargin)};
         overlayScissor.extent.width = std::min(overlayWidth,
-                                               swapchainExtent_.width - kOverlayTextMargin);
+                                               swapchainExtent_.width - overlayTextX);
         overlayScissor.extent.height = std::min(overlayConstants.lineCount * 6u * overlayScale,
                                                 swapchainExtent_.height - kOverlayTextMargin);
         if (overlayScissor.extent.width > 0 && overlayScissor.extent.height > 0) {
@@ -470,6 +472,28 @@ bool VulkanRenderer::RecordCommandBuffer(VkCommandBuffer commandBuffer,
         drawVehicleHint(overlayControls.vehiclePedalText,
                         overlayLayout.vehiclePedalLabelX,
                         overlayLayout.vehiclePedalLabelY);
+
+        const Vulkan::HomeButtonLayout homeButton =
+            Vulkan::CalculateHomeButtonLayout(
+                swapchainExtent_.width, swapchainExtent_.height);
+        if (homeButton.width > 0u && homeButton.height > 0u) {
+            const OverlayPushConstants homeConstants = MakeOverlayPushConstants(
+                "\n\n   HOME", homeButton.scale, homeButton.x, homeButton.y);
+            vkCmdPushConstants(commandBuffer, pipelineLayout_,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, static_cast<std::uint32_t>(sizeof(homeConstants)),
+                               &homeConstants);
+            VkRect2D homeScissor{};
+            homeScissor.offset = {static_cast<std::int32_t>(homeButton.x),
+                                  static_cast<std::int32_t>(homeButton.y)};
+            homeScissor.extent.width = std::min(
+                homeButton.width, swapchainExtent_.width - homeButton.x);
+            homeScissor.extent.height = std::min(
+                homeButton.height, swapchainExtent_.height - homeButton.y);
+            vkCmdSetScissor(commandBuffer, 0, 1, &homeScissor);
+            vkCmdDraw(commandBuffer, 6, 1, 0, 0);
+            ++drawCalls_;
+        }
 
         const Vulkan::DiagnosticsButtonLayout diagnosticsButton =
             Vulkan::CalculateDiagnosticsButtonLayout(

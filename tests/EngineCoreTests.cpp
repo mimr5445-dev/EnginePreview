@@ -1,5 +1,6 @@
 #include "Engine/Core/Engine.h"
 #include "Engine/Core/Logger/Logger.h"
+#include "Engine/Application/AppModel.h"
 #include "Engine/Core/Math/Matrix4.h"
 #include "Engine/Core/Math/Quaternion.h"
 #include "Engine/Core/Math/Vector2.h"
@@ -479,6 +480,24 @@ void TestPreviewOverlayLayout() {
     assert(diagnosticsLarge.scale == 3u);
     assert(diagnosticsLarge.x + diagnosticsLarge.width + kOverlayTextMargin <= 1080u);
     assert(diagnosticsLarge.y + diagnosticsLarge.height + kOverlayTextMargin <= 1920u);
+
+    const auto homeCompact =
+        EnginePreview::Graphics::Vulkan::CalculateHomeButtonLayout(320u, 240u);
+    assert(homeCompact.x == kOverlayTextMargin);
+    assert(homeCompact.y == diagnosticsCompact.y);
+    assert(homeCompact.width == diagnosticsCompact.width);
+    assert(homeCompact.x + homeCompact.width < diagnosticsCompact.x);
+    const std::uint32_t compactTextX =
+        EnginePreview::Graphics::Vulkan::CalculateOverlayTextX(320u, 240u);
+    assert(compactTextX == homeCompact.x + homeCompact.width + kOverlayTextMargin);
+    assert(compactTextX + diagnosticsCompact.width < diagnosticsCompact.x);
+
+    const auto homeLarge =
+        EnginePreview::Graphics::Vulkan::CalculateHomeButtonLayout(1080u, 1920u);
+    assert(homeLarge.scale == diagnosticsLarge.scale);
+    assert(homeLarge.x + homeLarge.width < diagnosticsLarge.x);
+    assert(EnginePreview::Graphics::Vulkan::CalculateOverlayTextX(1080u, 1920u) +
+               homeLarge.width < diagnosticsLarge.x);
 }
 
 void TestDiagnosticsReport() {
@@ -555,6 +574,76 @@ void TestDiagnosticsReport() {
     assert(std::fclose(file) == 0);
     assert(saved == report);
     std::remove(path);
+}
+
+void TestApplicationShell() {
+    using namespace EnginePreview::EngineCore::App;
+
+    const AppSettings defaults{};
+    assert(defaults.language == Language::English);
+    assert(defaults.quality == QualityMode::Balanced);
+    assert(defaults.background == BackgroundTheme::Midnight);
+    assert(NearlyEqual(defaults.cameraSensitivity, 1.0f));
+    assert(defaults.soundEnabled && defaults.showPerformanceMetrics);
+    assert(defaults.lastScene == "material");
+
+    const std::string javaSettings =
+        "version=1\n"
+        "language=ar\n"
+        "quality=high\n"
+        "background=forest\n"
+        "camera_sensitivity=2.50\n"
+        "sound=0\n"
+        "show_metrics=0\n"
+        "last_scene=terrain\n";
+    const AppSettings parsed = ParseAppSettings(javaSettings);
+    assert(parsed.language == Language::Arabic);
+    assert(parsed.quality == QualityMode::High);
+    assert(parsed.background == BackgroundTheme::Forest);
+    assert(NearlyEqual(parsed.cameraSensitivity, 2.5f));
+    assert(!parsed.soundEnabled && !parsed.showPerformanceMetrics);
+    assert(parsed.lastScene == "terrain");
+    const AppSettings roundTrip = ParseAppSettings(SerializeAppSettings(parsed));
+    assert(roundTrip.language == Language::Arabic);
+    assert(roundTrip.quality == QualityMode::High);
+    assert(roundTrip.background == BackgroundTheme::Forest);
+    assert(NearlyEqual(roundTrip.cameraSensitivity, 2.5f));
+    assert(!roundTrip.soundEnabled && !roundTrip.showPerformanceMetrics);
+    assert(roundTrip.lastScene == "terrain");
+
+    const AppSettings clamped = ParseAppSettings(
+        "camera_sensitivity=99\nlast_scene=missing\nquality=unknown\n"
+        "background=unknown\nsound=off\nshow_metrics=false\n");
+    assert(NearlyEqual(clamped.cameraSensitivity, 3.0f));
+    assert(clamped.lastScene == "material");
+    assert(clamped.quality == QualityMode::Balanced);
+    assert(clamped.background == BackgroundTheme::Midnight);
+    assert(!clamped.soundEnabled && !clamped.showPerformanceMetrics);
+    const AppSettings invalidSensitivity = ParseAppSettings("camera_sensitivity=nan\n");
+    assert(NearlyEqual(invalidSensitivity.cameraSensitivity, 1.0f));
+
+    assert(kEngineScenes.size() == 5u);
+    assert(kApplications.size() == 1u);
+    for (const SceneDescriptor& scene : kEngineScenes) {
+        assert(!scene.id.empty() && scene.engineScene);
+        assert(!scene.englishTitle.empty() && !scene.arabicTitle.empty());
+        assert(!scene.englishSummary.empty() && !scene.arabicSummary.empty());
+        assert(FindEngineScene(scene.id) == &scene);
+        assert(FindScene(scene.id) == &scene);
+    }
+    assert(FindEngineScene("frontline") == nullptr);
+    assert(FindApplication("frontline") == &kApplications.front());
+    assert(!kApplications.front().engineScene);
+    assert(FindScene("missing") == nullptr);
+
+    const EnginePreview::Core::Color midnight =
+        BackgroundColor(BackgroundTheme::Midnight);
+    const EnginePreview::Core::Color slate =
+        BackgroundColor(BackgroundTheme::Slate);
+    const EnginePreview::Core::Color forest =
+        BackgroundColor(BackgroundTheme::Forest);
+    assert(midnight.red != slate.red || midnight.blue != slate.blue);
+    assert(forest.green > forest.red && forest.green > forest.blue);
 }
 
 void TestCameraProjectionAndMultipleCameras() {
@@ -1740,6 +1829,7 @@ int main() {
     TestPlanetGeometryAndCoordinates();
     TestTerrainHeightmapsAndLod();
     TestPreviewOverlayLayout();
+    TestApplicationShell();
     TestDiagnosticsReport();
     TestCameraProjectionAndMultipleCameras();
     TestTouchCameraController();

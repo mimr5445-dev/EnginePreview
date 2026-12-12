@@ -6,6 +6,7 @@
 #include "Core/RenderSettings.h"
 #include "Engine/Core/Engine.h"
 #include "Engine/Core/Logger/Logger.h"
+#include "Engine/Application/AppModel.h"
 #include "Engine/Geometry/PlanetSurface.h"
 #include "Engine/Geometry/PrimitiveGenerator.h"
 #include "Engine/Geometry/Terrain.h"
@@ -22,6 +23,7 @@
 #include "Platform/Android/FallbackScreen.h"
 #include "Platform/Android/GameAudio.h"
 #include "Platform/Android/native/AndroidDiagnostics.h"
+#include "Platform/Android/native/AndroidLaunch.h"
 #include "samples/frontline_command/android/WarGame.h"
 
 #include <android/input.h>
@@ -49,6 +51,7 @@ namespace EnginePreview::Platform::Android {
 
 using EnginePreview::EngineCore::Engine;
 using EnginePreview::EngineCore::EngineStatistics;
+using EnginePreview::EngineCore::App::AppSettings;
 using EnginePreview::EngineCore::Scene::Camera;
 using EnginePreview::EngineCore::Scene::CameraNavigationMode;
 using EnginePreview::EngineCore::Geometry::Material;
@@ -80,6 +83,7 @@ using EnginePreview::EngineCore::VFX::VfxSpawnDesc;
 using EnginePreview::EngineCore::VFX::VfxView;
 
 inline constexpr std::size_t kPreviewSceneCount = 6;
+inline constexpr std::size_t kEngineSceneCount = 5;
 inline constexpr std::size_t kMaterialPreviewScene = 0;
 inline constexpr std::size_t kEarthPreviewScene = 1;
 inline constexpr std::size_t kTerrainPreviewScene = 2;
@@ -154,6 +158,9 @@ struct ActivityState {
     float earthRotationRadians = 0.0f;
     float animationTimeSeconds = 0.0f;
     EnginePreview::EngineCore::Scene::CameraTouchController cameraTouchController{};
+    AppSettings settings{};
+    std::string settingsPath{};
+    bool settingsLoaded = false;
     Core::RenderSettings renderSettings{};
     Graphics::VulkanRenderer renderer{renderSettings};
     bool resumed = false;
@@ -167,6 +174,7 @@ struct ActivityState {
     std::string fallbackDetail = "CHECK DEVICE SUPPORT";
     bool diagnosticsVisible = false;
     bool diagnosticsSaved = false;
+    bool homeRequested = false;
     std::string diagnosticsPath{};
     std::string diagnosticsFallbackPath{};
     std::string diagnosticsOverlay{};
@@ -194,6 +202,7 @@ void SetFallback(ActivityState& state, const char* headline, const char* detail)
 ControlPanelHit HitControlPanel(const android_app* app, float x, float y) noexcept;
 bool IsControlPanelPoint(const android_app* app, float x, float y) noexcept;
 bool HitDiagnosticsButton(const android_app* app, float x, float y) noexcept;
+bool HitHomeButton(const android_app* app, float x, float y) noexcept;
 
 std::array<MaterialPtr, 3>& ActiveMaterials(ActivityState& state) noexcept;
 const std::array<MaterialPtr, 3>& ActiveMaterials(const ActivityState& state) noexcept;
@@ -229,6 +238,12 @@ void SyncVehicleTouchInput(ActivityState& state) noexcept;
 
 void HandleRendererFailure(ActivityState& state, const char* headline, const std::string& error);
 void InitializeForWindow(android_app* app, ActivityState& state);
+
+bool LoadAppSettings(ActivityState& state, const char* internalDataPath);
+bool SaveAppSettings(ActivityState& state);
+void ApplyAppSettings(ActivityState& state);
+VfxQualityProfile MakeVfxQualityProfile(
+    EnginePreview::EngineCore::App::QualityMode quality) noexcept;
 
 std::int32_t OnInputEvent(android_app* app, AInputEvent* event);
 void OnAppCommand(android_app* app, std::int32_t command);

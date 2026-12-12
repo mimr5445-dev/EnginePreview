@@ -13,14 +13,25 @@ class IdentityTest(unittest.TestCase):
         self.assertIsNotNone(application)
         self.assertEqual(application.get(ANDROID_NS + "label"), "RM")
 
-        activity = application.find("activity")
-        self.assertIsNotNone(activity)
-        self.assertEqual(activity.get(ANDROID_NS + "label"), "RM")
-        metadata = {
-            item.get(ANDROID_NS + "name"): item.get(ANDROID_NS + "value")
-            for item in activity.findall("meta-data")
-        }
-        self.assertEqual(metadata.get("android.app.lib_name"), "rm")
+        activities = application.findall("activity")
+        self.assertGreaterEqual(len(activities), 2)
+        self.assertTrue(all(activity.get(ANDROID_NS + "label") == "RM"
+                            for activity in activities))
+        native_activity = None
+        for activity in activities:
+            metadata = {
+                item.get(ANDROID_NS + "name"): item.get(ANDROID_NS + "value")
+                for item in activity.findall("meta-data")
+            }
+            if metadata.get("android.app.lib_name") == "rm":
+                native_activity = activity
+                break
+        self.assertIsNotNone(native_activity)
+        self.assertEqual(native_activity.get(ANDROID_NS + "name"),
+                         "android.app.NativeActivity")
+        self.assertEqual(application.get(ANDROID_NS + "hasCode"), "true")
+        launcher = activities[0]
+        self.assertEqual(launcher.get(ANDROID_NS + "name"), ".HomeActivity")
         self.assertNotIn("Frontline Command",
                          (ROOT / "app/src/main/AndroidManifest.xml")
                          .read_text(encoding="utf-8"))

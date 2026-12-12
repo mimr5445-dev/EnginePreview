@@ -17,3 +17,4 @@
 | T-011 | شاشة تشخيص داخل التطبيق | done | 1 | M-03 | arena-session-f02587e1 | docs/knowledge/results/T-011.md |
 | T-033 | استبدال المنظومة بالإصدار المحدّث من files (1).zip | done | 1 | - | arena-session-f02587e1 | docs/knowledge/results/T-033.md |
 | T-034 | أتمتة الاستلام والتسليم والدمج بين الوكلاء | done | 1 | - | arena-session-f02587e1 | docs/knowledge/results/T-034.md |
+| T-035 | بناء تطبيق RM Engine كامل | done | 1 | M-07 | arena-session-f02587e1 | docs/knowledge/results/T-035.md |

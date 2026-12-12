@@ -87,6 +87,35 @@ inline DiagnosticsButtonLayout CalculateDiagnosticsButtonLayout(
     return layout;
 }
 
+struct HomeButtonLayout final {
+    std::uint32_t scale = 1;
+    std::uint32_t x = kOverlayTextMargin;
+    std::uint32_t y = kOverlayTextMargin;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+inline HomeButtonLayout CalculateHomeButtonLayout(
+    std::uint32_t width, std::uint32_t height) noexcept {
+    const DiagnosticsButtonLayout diagnostics =
+        CalculateDiagnosticsButtonLayout(width, height);
+    HomeButtonLayout layout{};
+    layout.scale = diagnostics.scale;
+    layout.width = diagnostics.width;
+    layout.height = diagnostics.height;
+    layout.x = width > layout.width + kOverlayTextMargin
+        ? kOverlayTextMargin : 0u;
+    layout.y = diagnostics.y;
+    return layout;
+}
+
+inline std::uint32_t CalculateOverlayTextX(
+    std::uint32_t width, std::uint32_t height) noexcept {
+    const HomeButtonLayout home = CalculateHomeButtonLayout(width, height);
+    const std::uint32_t x = home.x + home.width + kOverlayTextMargin;
+    return x < width ? x : kOverlayTextMargin;
+}
+
 struct GameActionLayout final {
     std::uint32_t scale = 3;
     std::uint32_t x = kOverlayTextMargin;

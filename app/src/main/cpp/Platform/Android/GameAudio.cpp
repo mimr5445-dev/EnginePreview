@@ -43,7 +43,7 @@ bool HasException(JNIEnv* env) noexcept {
         return false;
     }
     env->ExceptionClear();
-    __android_log_print(ANDROID_LOG_WARN, "FrontlineCommand",
+    __android_log_print(ANDROID_LOG_WARN, "RM",
                         "Audio JNI call failed; continuing without that sound.");
     return true;
 }
@@ -151,7 +151,7 @@ bool GameAudio::Initialize(android_app* app) noexcept {
             resources, getIdentifier, name, type, package);
         env->DeleteLocalRef(name);
         if (resourceId == 0 || HasException(env)) {
-            __android_log_print(ANDROID_LOG_WARN, "FrontlineCommand",
+            __android_log_print(ANDROID_LOG_WARN, "RM",
                                 "Missing audio resource: %s", asset.resourceName);
             continue;
         }

@@ -5,12 +5,12 @@
 
 | الحقل | القيمة |
 |---|---|
-| المهمة | `M-07` — توحيد الهوية RM في الشيفرة |
+| المهمة | `T-035` — بناء تطبيق RM Engine كامل |
 | الحالة | `DONE` |
 | المُستلِم | `arena-session-f02587e1` |
 | الفرع | `arena/f02587e1-enginepreview` |
-| الاستلام | `docs/knowledge/tasks/M-07-توحيد-الهوية-RM-في-الشيفرة.md` |
-| النتيجة | `docs/knowledge/results/M-07.md` |
+| الاستلام | `docs/knowledge/tasks/T-035-بناء-تطبيق-RM-Engine-كامل.md` |
+| النتيجة | `docs/knowledge/results/T-035.md` |
 | لوحة المهام | `docs/PROGRESS.md` |
 | الإجراء التالي | لا توجد مهمة متاحة؛ راجع `task list` |
-| التسليم | `python3 tools/ship.py --task M-07 --agent <معرّفك>` |
+| التسليم | `python3 tools/ship.py --task T-035 --agent <معرّفك>` |

@@ -65,6 +65,7 @@ public:
     void SetProgressPath(std::string path) { progressPath_ = std::move(path); }
     void SetAudio(GameAudio* audio) noexcept;
     bool SoundEnabled() const noexcept { return soundEnabled_; }
+    void SetSoundEnabled(bool enabled) noexcept;
     bool TutorialCompleted() const noexcept { return tutorialCompleted_; }
     int TutorialStep() const noexcept { return tutorialStep_; }
 
