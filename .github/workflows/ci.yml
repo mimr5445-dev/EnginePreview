@@ -1,0 +1,21 @@
+name: CI
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    name: Architecture layer boundaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Reject imports that cross layer boundaries
+        run: python3 tools/check_layers.py
+
+      - name: Test layer checker and its failure exit status
+        run: python3 -m unittest tests/test_layers.py -v
