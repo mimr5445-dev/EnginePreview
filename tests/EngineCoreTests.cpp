@@ -14,7 +14,7 @@
 #include "Engine/Lighting/SceneLighting.h"
 #include "Engine/Geometry/PrimitiveGenerator.h"
 #include "samples/frontline_command/TacticsGame.h"
-#include "Platform/Android/WarGame.h"
+#include "samples/frontline_command/android/WarGame.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/CameraTouchController.h"
 #include "Engine/Scene/SceneManager.h"

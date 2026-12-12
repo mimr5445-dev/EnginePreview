@@ -54,7 +54,7 @@ add_library(engine_preview SHARED
     "${CPP_ROOT}/Platform/Android/AndroidApp.cpp"
     "${CPP_ROOT}/Platform/Android/FallbackScreen.cpp"
     "${CPP_ROOT}/Platform/Android/GameAudio.cpp"
-    "${CPP_ROOT}/Platform/Android/WarGame.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/samples/frontline_command/android/WarGame.cpp"
     "${CPP_ROOT}/Graphics/Vulkan/VulkanRenderer.cpp"
 )
 
