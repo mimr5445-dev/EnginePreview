@@ -15,4 +15,4 @@
 | T-003 | قرار الهوية: الاسم RM | done | 2 | T-002 | claude-owner-session | docs/knowledge/results/T-003.md |
 | T-004 | توقيع ثابت ونشر Release | blocked | 3 | T-011 | - | docs/knowledge/results/T-004.md |
 | T-011 | شاشة تشخيص داخل التطبيق | todo | 1 | M-03 | - | docs/knowledge/results/T-011.md |
-| T-033 | استبدال المنظومة بالإصدار المحدّث من files (1).zip | in_progress | 1 | - | arena-session-f02587e1 | docs/knowledge/results/T-033.md |
+| T-033 | استبدال المنظومة بالإصدار المحدّث من files (1).zip | done | 1 | - | arena-session-f02587e1 | docs/knowledge/results/T-033.md |

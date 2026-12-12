@@ -1,7 +1,7 @@
 ---
 id: T-033
 title: استبدال المنظومة بالإصدار المحدّث من files (1).zip
-status: in_progress
+status: done
 phase: 
 priority: 1
 depends_on: []
@@ -14,6 +14,7 @@ result: docs/knowledge/results/T-033.md
 tags: [process, knowledge, migration]
 created: 2026-12-12
 author: arena-session-f02587e1
+done_at: 2026-12-12T01:27:46Z
 ---
 
 ## الهدف
