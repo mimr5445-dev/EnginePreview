@@ -7,11 +7,11 @@
 | الحقل | القيمة |
 |---|---|
 | المهمة | `M-01` — نقل منطق اللعبة إلى samples |
-| الحالة | `IN_PROGRESS` |
+| الحالة | `DONE` |
 | المُستلِم | `arena-session-f02587e1` |
 | الفرع | `arena/f02587e1-enginepreview` |
 | الاستلام | `docs/knowledge/tasks/M-01-نقل-منطق-اللعبة-إلى-samples.md` |
 | النتيجة | `docs/knowledge/results/M-01.md` |
 | لوحة المهام | `docs/PROGRESS.md` |
-| الإجراء التالي | فتح PR وتشغيل فحص المعرفة وبناء Android |
-| التسليم | استخدم `python3 tools/kb.py task release M-01 --agent <معرّفك> --note "..."` |
+| الإجراء التالي | اختيار M-02 بعد دمج PR #16 عبر `task next --claim` |
+| التسليم | استخدم `python3 tools/kb.py task release <ID> --agent <معرّفك> --note "..."` |

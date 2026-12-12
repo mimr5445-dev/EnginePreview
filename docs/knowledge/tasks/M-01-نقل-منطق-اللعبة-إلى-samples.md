@@ -1,7 +1,7 @@
 ---
 id: M-01
 title: نقل منطق اللعبة إلى samples
-status: in_progress
+status: done
 phase: 0
 priority: 2
 depends_on: []
@@ -14,6 +14,7 @@ result: docs/knowledge/results/M-01.md
 tags: [migration, samples]
 created: 2026-12-12
 author: claude-owner-session
+done_at: 2026-12-12T01:33:27Z
 ---
 
 ## الهدف
