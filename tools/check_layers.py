@@ -110,6 +110,9 @@ def _layer_for_include(include: str, source: Path, root: Path) -> str:
         return "android-api"
     if normalized.startswith("vulkan/"):
         return "vulkan-api"
+    if normalized.startswith("GeneratedShaders/"):
+        # Build-tree SPIR-V headers generated from Engine/Render/Vulkan/Shaders.
+        return "render"
     if normalized.startswith("Engine/Render/Vulkan/"):
         return "render"
     if normalized.startswith("Engine/") or normalized.startswith("Core/"):

@@ -5,12 +5,12 @@
 
 | الحقل | القيمة |
 |---|---|
-| المهمة | `M-04` — تقسيم VulkanRenderer.cpp |
+| المهمة | `M-05` — ترجمة الشيدرات داخل البناء |
 | الحالة | `DONE` |
 | المُستلِم | `arena-session-f02587e1` |
 | الفرع | `arena/f02587e1-enginepreview` |
-| الاستلام | `docs/knowledge/tasks/M-04-تقسيم-VulkanRenderer-cpp.md` |
-| النتيجة | `docs/knowledge/results/M-04.md` |
+| الاستلام | `docs/knowledge/tasks/M-05-ترجمة-الشيدرات-داخل-البناء.md` |
+| النتيجة | `docs/knowledge/results/M-05.md` |
 | لوحة المهام | `docs/PROGRESS.md` |
-| الإجراء التالي | المهمة التالية المتاحة: `M-05` عبر `task next --claim` |
-| التسليم | `python3 tools/ship.py --task M-04 --agent <معرّفك>` |
+| الإجراء التالي | المهمة التالية المتاحة: `M-07` عبر `task next --claim` |
+| التسليم | `python3 tools/ship.py --task M-05 --agent <معرّفك>` |

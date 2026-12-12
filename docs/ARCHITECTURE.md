@@ -257,6 +257,9 @@ RM/
   Pipelines، Resources، ParticleResources، Internal) بحيث لا يتجاوز أي
   ملف تنفيذي 900 سطر.
 - **M-05:** ترجمة الـShaders في البناء عبر `tools/` بدل SPIR-V المضمّن يدوياً، مع فحص CI يكشف الانحراف.
+  CMake يستدعي `glslc` من NDK إلى شجرة البناء، و`tools/compile_shaders.py
+  --check` يفشل عند اختلاف GLSL عن hashes الترويسات المولّدة أو تعديل
+  متن SPIR-V.
 - **M-06:** فحص الطبقات `tools/check_layers.py` مُفعّل في CI.
 - **M-07:** تحديث الهوية إلى RM في Manifest وCMake وGradle وCI.
 
