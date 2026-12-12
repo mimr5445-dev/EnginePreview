@@ -15,10 +15,15 @@ Treat `RM` as the game engine repository; Android applications and demonstration
 
 ## Multi-agent task claiming
 
-Before changing any file, read `docs/AGENT_CONSTITUTION.md` (especially section
-10), `docs/CURRENT_TASK.md`, `docs/PROGRESS.md`, and the latest reports/logs.
-Never edit a task already claimed `IN_PROGRESS` by another agent. Publish the
-claim (`IN_PROGRESS`, agent id, UTC time, branch, scope) with a commit and push
-before implementation. Keep the heartbeat and next action current, and write a
-complete HANDOFF before stopping. A claim does not authorize merging: merge
-only after successful CI and owner authorization.
+Before changing any file, read `docs/ARCHITECTURE.md`,
+`docs/knowledge/COLLABORATION.md`, and run `python3 tools/kb.py onboard`.
+Task ownership and state live in `docs/knowledge/tasks/`; never edit a task
+claimed by another agent. Claim with
+`python3 tools/kb.py task next --agent <id> --claim` and push the claim before
+implementation. Renew the lease for long work, and use `task release` or
+`task block` instead of leaving a silent claim. Complete the result file and
+run `python3 tools/kb.py check` before closing a task. A claim does not
+authorize merging: merge only after successful CI and owner authorization.
+
+`docs/CURRENT_TASK.md` is a compatibility pointer to the active task, not a
+second ownership registry. `docs/PROGRESS.md` is generated from task files.

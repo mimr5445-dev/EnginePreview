@@ -14,5 +14,34 @@
 - L-0010 | 2026-12-12 | T-002 | Claude-owner-session | event | - | استُكملت منظومة الذاكرة: فلسفة، آفاق، دخول، قوالب، أداة فحص، وسبعة مدخلات مُزرَعة من تجارب هذه المرحلة
 - L-0011 | 2026-12-12 | T-002 | Claude-owner-session | event | - | تصحيح للسطر L-0010: عدد المدخلات المُزرَعة تسعة (خمسة فشل، ومدخلان أفكار، ومدخلان ملاحظات)، لا سبعة
 - L-0012 | 2026-12-12 | T-002 | Claude-owner-session | event | - | أُضيف MIGRATION.md لإلحاق قسم الدروس بتقريري T-000 وT-002 قبل تفعيل فحص CI
-- L-0013 | 2026-12-12 | T-032 | arena-session-f02587e1 | new-failure | F-0006 | انفصال HEAD المحلي عن فرع الجلسة
-- L-0014 | 2026-12-12 | T-032 | arena-session-f02587e1 | event | PR-14 | رُكّب نظام المعرفة والمعمارية، ونجح kb.py check واختبار المضيف وبناء APK في PR #14
+- L-0013 | 2026-12-11T09:00:00Z | T-000 | arena-ai-coding-agent | task-new | T-000 | خط البناء والاختبارات
+- L-0014 | 2026-12-11T09:05:00Z | T-000 | arena-ai-coding-agent | claim | T-000 | استلام
+- L-0015 | 2026-12-11T09:06:00Z | T-000 | arena-ai-coding-agent | start | T-000 | بدء التنفيذ
+- L-0016 | 2026-12-11T09:10:00Z | T-000 | arena-ai-coding-agent | complete | T-000 | اكتملت
+- L-0017 | 2026-12-12T00:01:00Z | T-002 | arena-ai-coding-agent | task-new | T-002 | جرد النواقص الفعلية
+- L-0018 | 2026-12-12T00:02:00Z | T-002 | arena-ai-coding-agent | claim | T-002 | استلام
+- L-0019 | 2026-12-12T00:03:00Z | T-002 | arena-ai-coding-agent | start | T-002 | بدء التنفيذ
+- L-0020 | 2026-12-12T00:10:00Z | T-002 | arena-ai-coding-agent | complete | T-002 | اكتملت
+- L-0021 | 2026-12-12T01:00:00Z | T-003 | owner | task-new | T-003 | قرار الهوية: الاسم RM
+- L-0022 | 2026-12-12T01:01:00Z | T-003 | claude-owner-session | claim | T-003 | استلام
+- L-0023 | 2026-12-12T01:02:00Z | T-003 | claude-owner-session | start | T-003 | بدء التنفيذ
+- L-0024 | 2026-12-12T01:05:00Z | T-003 | claude-owner-session | complete | T-003 | اكتملت
+- L-0025 | 2026-12-12T01:10:00Z | M-01 | claude-owner-session | task-new | M-01 | نقل منطق اللعبة إلى samples
+- L-0026 | 2026-12-12T01:11:00Z | M-02 | claude-owner-session | task-new | M-02 | نقل WarGame إلى samples/android
+- L-0027 | 2026-12-12T01:12:00Z | M-03 | claude-owner-session | task-new | M-03 | تقسيم AndroidApp.cpp
+- L-0028 | 2026-12-12T01:13:00Z | M-04 | claude-owner-session | task-new | M-04 | تقسيم VulkanRenderer.cpp
+- L-0029 | 2026-12-12T01:14:00Z | M-05 | claude-owner-session | task-new | M-05 | ترجمة الشيدرات داخل البناء
+- L-0030 | 2026-12-12T01:15:00Z | M-06 | claude-owner-session | task-new | M-06 | فحص الطبقات في CI
+- L-0031 | 2026-12-12T01:16:00Z | M-07 | claude-owner-session | task-new | M-07 | توحيد الهوية RM في الشيفرة
+- L-0032 | 2026-12-12T01:20:00Z | T-011 | claude-owner-session | task-new | T-011 | شاشة تشخيص داخل التطبيق
+- L-0033 | 2026-12-12T01:21:00Z | T-001 | claude-owner-session | task-new | T-001 | التحقق على الجهاز
+- L-0034 | 2026-12-12T01:22:00Z | T-001 | claude-owner-session | claim | T-001 | استلام
+- L-0035 | 2026-12-12T01:23:00Z | T-001 | claude-owner-session | block | T-001 | يحتاج ملف تشخيص من الهاتف، ولقطة الشاشة وحدها لا تكفي لـL4. تُفتح بعد اكتمال T-011
+- L-0036 | 2026-12-12T01:24:00Z | T-004 | claude-owner-session | task-new | T-004 | توقيع ثابت ونشر Release
+- L-0037 | 2026-12-12T01:26:00Z | T-004 | claude-owner-session | block | T-004 | ينتظر موافقة المالك على خط النشر ومفتاح التوقيع الدائم (D-002)
+- L-0038 | 2026-12-12T01:23:37Z | T-033 | arena-session-f02587e1 | task-new | T-033 | استبدال المنظومة بالإصدار المحدّث من files (1).zip
+- L-0039 | 2026-12-12T01:23:37Z | T-033 | arena-session-f02587e1 | claim | T-033 | استلام
+- L-0040 | 2026-12-12T01:23:37Z | T-033 | arena-session-f02587e1 | start | T-033 | بدء التنفيذ
+- L-0041 | 2026-12-12T01:30:00Z | T-033 | arena-session-f02587e1 | legacy-event | F-0006 | محفوظ من السجل السابق L-0013: انفصال HEAD المحلي عن فرع الجلسة
+- L-0042 | 2026-12-12T01:30:00Z | T-033 | arena-session-f02587e1 | legacy-event | PR-14 | محفوظ من السجل السابق L-0014: رُكّب نظام المعرفة والمعمارية، ونجح kb.py check واختبار المضيف وبناء APK في PR #14
+- L-0043 | 2026-12-12T01:27:46Z | T-033 | arena-session-f02587e1 | complete | T-033 | اكتملت
